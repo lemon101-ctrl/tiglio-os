@@ -5,7 +5,7 @@ A tiny operating system written from scratch, for learning and for fun.
 
 ![Tiglio OS](docs/screenshot.png)
 
-**Status: early prototype (0.1).** It runs in a virtual machine.
+**Status: early prototype (0.2).** It runs in a virtual machine.
 
 ## What it does
 
@@ -13,7 +13,8 @@ A tiny operating system written from scratch, for learning and for fun.
 - Interrupts, timer, PS/2 keyboard and mouse
 - Desktop with movable windows and a taskbar
 - Terminal, notes and paint apps
-- In-memory file system (files are lost on shutdown)
+- File system saved to a dedicated ATA data disk, surviving power-off
+- A disk that contains unknown data is left untouched (files stay in RAM)
 - No network, no accounts, no data collection
 
 ## Run it (Windows)
@@ -24,6 +25,8 @@ Requirements: Visual Studio 2022 with C++ tools, Python 3, VirtualBox 7.
 powershell -ExecutionPolicy Bypass -File .\run.ps1
 ```
 
+Files are stored in `build\data.vdi`: rebuilding keeps it, deleting it starts over. Limits: 16 files of 2 KB; drawings are not saved yet.
+
 `build.ps1` only builds `build\tiglio.img`. Building on Linux and macOS is not supported yet.
 Do not boot it on real hardware: it has only been tested in VirtualBox.
 
@@ -32,11 +35,10 @@ The keyboard layout is US for now.
 
 ## Roadmap
 
-1. Persistent disk file system
-2. Memory allocator and multitasking
-3. User programs isolated from the kernel
-4. Italian keyboard layout, Linux and macOS builds
-5. A small programming language to write apps inside Tiglio
+1. Memory allocator and multitasking
+2. User programs isolated from the kernel
+3. Italian keyboard layout, Linux and macOS builds
+4. A small programming language to write apps inside Tiglio
 
 ## License
 

@@ -21,6 +21,7 @@ static Window win[APPS] = {
 };
 static int order[APPS] = {ABOUT, PAINT, NOTES, TERM};   /* l'ultima e' davanti */
 
+static void print(const char *s);
 static char screen[ROWS][COLS + 1];
 static int rows_used;
 static char line[COLS - 2];
@@ -29,6 +30,21 @@ static u8 canvas[CH][CW];
 static const u32 palette[6] = {0xffffff, 0x20242b, 0xd9483b, 0x2e9e5b, 0x2f6fd0, 0xf0b429};
 static int brush = 1;
 static BootInfo *boot;
+static u64 note_changed;    /* tick dell'ultima modifica non salvata, 0 = nessuna */
+
+static void save(void)
+{
+    note_changed = 0;
+    if (disk_state == DISK_OK && !disk_save()) print("Errore del disco: file solo in RAM");
+}
+
+static const char *disk_text(void)
+{
+    if (disk_state == DISK_OK) return "Disco dati pronto: i file restano salvati";
+    if (disk_state == DISK_FOREIGN) return "Disco non riconosciuto: non lo tocco, file in RAM";
+    if (disk_state == DISK_ERROR) return "Errore del disco: file solo in RAM";
+    return "Nessun disco dati: file solo in RAM";
+}
 
 /* ---------- terminale ---------- */
 
@@ -98,6 +114,7 @@ static void close_window(int id)
 static void reset(int type)
 {
     volatile int wait;
+    if (note_changed) save();
     _disable();
     if (type == 2) {
         __outword(0x4004, 0x3400);      /* VirtualBox */
@@ -126,7 +143,7 @@ static void run(char *cmd)
     if (str_eq(cmd, "help")) {
         print("help  clear  about  echo  time  uptime  mem");
         print("ls  cat FILE  write FILE TESTO  rm FILE");
-        print("open notes|paint|about   reboot  shutdown");
+        print("open notes|paint|about   disk  reboot  shutdown");
         print("F1 terminale  F2 note  F3 disegno  F4 info  Esc chiudi");
     } else if (str_eq(cmd, "clear")) {
         rows_used = 0;
@@ -159,10 +176,13 @@ static void run(char *cmd)
         if (!f) { print("Uso: write FILE TESTO (massimo 16 file)"); return; }
         str_copy(f->data, rest, FS_SIZE);
         f->len = str_len(f->data);
-        print("Salvato in RAM");
+        save();
+        print(disk_state == DISK_OK ? "Salvato su disco" : "Salvato in RAM");
     } else if (str_eq(cmd, "rm")) {
         f = fs_find(arg);
-        if (f) f->used = 0; else print("File non trovato");
+        if (f) { f->used = 0; save(); } else print("File non trovato");
+    } else if (str_eq(cmd, "disk")) {
+        print(disk_text());
     } else if (str_eq(cmd, "open")) {
         if (str_eq(arg, "notes")) bring_front(NOTES);
         else if (str_eq(arg, "paint")) bring_front(PAINT);
@@ -213,6 +233,7 @@ static void key_event(KeyEvent *e)
     } else if (top == NOTES) {
         File *f = fs_create("note.txt");
         if (!f) return;
+        note_changed = ticks ? ticks : 1;
         if (e->ch == '\b') { if (f->len) f->data[--f->len] = 0; }
         else if (f->len < 600) { f->data[f->len++] = e->ch; f->data[f->len] = 0; }
     } else if (top == PAINT) {
@@ -302,7 +323,7 @@ static void draw_window(int id, int active)
         }
         gfx_text(x + 200, y + CH * CELL + 14, "1-6 colore, c pulisci", 0x20242b, 2);
     } else {
-        gfx_text(x + 20, y + 20, "Tiglio OS 0.1", 0x2f6f48, 4);
+        gfx_text(x + 20, y + 20, "Tiglio OS 0.2", 0x2f6f48, 4);
         gfx_text(x + 20, y + 72, "Un sistema operativo da zero.", 0x20242b, 2);
         gfx_text(x + 20, y + 100, "Open source, licenza MIT.", 0x20242b, 2);
         gfx_text(x + 20, y + 128, "Nessun account, nessuna raccolta", 0x20242b, 2);
@@ -351,16 +372,21 @@ void kernel_main(BootInfo *bi)
     mouse_x = screen_w / 2;
     mouse_y = screen_h / 2;
 
-    f = fs_create("leggimi.txt");
-    str_copy(f->data, "Benvenuto in Tiglio OS! I file vivono solo in RAM.", FS_SIZE);
-    f->len = str_len(f->data);
-
-    print("Benvenuto in Tiglio OS 0.1");
+    print("Benvenuto in Tiglio OS 0.2");
     print("Scrivi help per i comandi");
+
+    if (!disk_init()) {             /* primo avvio o nessun disco */
+        f = fs_create("leggimi.txt");
+        str_copy(f->data, "Benvenuto in Tiglio OS!", FS_SIZE);
+        f->len = str_len(f->data);
+        save();
+    }
+    print(disk_text());
 
     interrupts_init();
     for (;;) {
         while (input_key(&e)) key_event(&e);
+        if (note_changed && ticks - note_changed >= 100) save();   /* dopo 1 s di pausa */
         if (ticks - last >= 3) {             /* circa 33 fotogrammi al secondo */
             last = ticks;
             mouse_update();

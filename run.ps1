@@ -24,4 +24,11 @@ if (-not $exists) {
 if (Test-Path $disk) { Remove-Item $disk }
 Invoke-VBox convertfromraw "$root\build\tiglio.img" $disk --format VDI
 Invoke-VBox storageattach $vm --storagectl SATA --port 0 --device 0 --type hdd --medium $disk
+# Disco dati: creato una volta sola e mai cancellato dalle ricompilazioni
+$data = "$root\build\data.vdi"
+if (-not ((& $vbox showvminfo $vm --machinereadable) -match '^storagecontrollername\d+="IDE"')) {
+    Invoke-VBox storagectl $vm --name IDE --add ide
+}
+if (-not (Test-Path $data)) { Invoke-VBox createmedium disk --filename $data --size 8 }
+Invoke-VBox storageattach $vm --storagectl IDE --port 0 --device 0 --type hdd --medium $data
 Invoke-VBox startvm $vm --type $(if ($args -contains '-headless') { 'headless' } else { 'gui' })

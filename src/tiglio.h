@@ -10,7 +10,8 @@ typedef unsigned long long u64;
 void __outbyte(unsigned short, unsigned char);
 unsigned char __inbyte(unsigned short);
 void __outword(unsigned short, unsigned short);
-#pragma intrinsic(__outword)
+unsigned short __inword(unsigned short);
+#pragma intrinsic(__outword, __inword)
 unsigned __int64 __readmsr(unsigned long);
 void __writemsr(unsigned long, unsigned __int64);
 void __lidt(void *);
@@ -54,6 +55,12 @@ typedef struct { int used; char name[FS_NAME]; int len; char data[FS_SIZE]; } Fi
 extern File fs[FS_FILES];
 File *fs_find(const char *name);
 File *fs_create(const char *name);
+
+/* --- disco --- */
+enum { DISK_NONE, DISK_OK, DISK_FOREIGN, DISK_ERROR };
+extern int disk_state;
+int disk_init(void);    /* 1 se ha caricato i file dal disco */
+int disk_save(void);    /* 1 se salvato */
 
 /* --- stringhe --- */
 int  str_len(const char *s);
