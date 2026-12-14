@@ -76,6 +76,9 @@ static int ata_flush(void)
     return ata_wait(0);
 }
 
+int disk_read(u32 lba, void *out) { return ata_read(lba, out); }
+int disk_write(u32 lba, const void *in) { return ata_write(lba, in) && ata_flush(); }
+
 static u32 checksum(const u8 *p, u32 n)
 {
     u32 h = 2166136261u;            /* FNV-1a */

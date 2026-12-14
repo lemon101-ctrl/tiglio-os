@@ -35,6 +35,9 @@ static int from_code;               /* il programma in corso e' dell'app Codice 
 static u8 prog_back[CH][CW], prog_front[CH][CW];    /* schermo dei programmi */
 static int prog_task = -1, prog_key;
 static char prog_name[FS_NAME];
+static int prog_color;              /* 1 = programma .tig 2, schermo 640x400 a colori */
+static u32 app_screen[APP_W * APP_H];
+static int app_keys[32], app_head, app_tail, app_dirty, data_dirty;
 static int store_row;
 static int cursor_style;
 static char screen[ROWS][COLS + 1];
@@ -111,7 +114,7 @@ static void clock_text(char *out)    /* ora dell'orologio CMOS */
 
 static void bring_front(int id)
 {
-    int i, j = 0;
+    int i, j = 0, was = order[APPS - 1] == id && win[id].open;
     if (removed & (1 << id)) {
         print(T("App disinstallata: reinstallala dallo Store", "App removed: install it again from the Store"));
         return;
@@ -120,6 +123,7 @@ static void bring_front(int id)
     order[APPS - 1] = id;
     win[id].open = 1;
     if (id == CODE) code_open();
+    if (id == STORE && !was) store_refresh();
 }
 
 static void close_window(int id)
@@ -259,6 +263,66 @@ int app_key(void)
 
 void app_show(void) { memcpy(prog_front, prog_back, sizeof(prog_front)); }
 
+void app_present(const u32 *pixels)
+{
+    memcpy(app_screen, pixels, sizeof(app_screen));
+    app_dirty = 1;
+}
+
+static void app_push(int key)
+{
+    int next = (app_head + 1) % 32;
+    if (next != app_tail) { app_keys[app_head] = key; app_head = next; }
+}
+
+int app_event(void)
+{
+    int key;
+    if (app_head == app_tail) return 0;
+    key = app_keys[app_tail];
+    app_tail = (app_tail + 1) % 32;
+    return key;
+}
+
+long long app_mouse(void)
+{
+    int x = mouse_x - win[SCREEN].x, y = mouse_y - win[SCREEN].y - HEAD;
+    if (order[APPS - 1] != SCREEN || x < 0 || y < 0 || x >= APP_W || y >= APP_H) return -1;
+    return (long long)x | ((long long)y << 16) | ((long long)(mouse_buttons & 3) << 32);
+}
+
+static void data_name(const char *program, char *out)
+{
+    int i;
+    for (i = 0; i < 11 && program[i] && program[i] != '.'; i++) out[i] = program[i];
+    str_copy(out + i, ".dat", 5);
+}
+
+void app_save(const char *program, const u8 *data, int len)
+{
+    char name[FS_NAME];
+    File *f;
+    data_name(program, name);
+    f = fs_create(name);
+    if (!f) return;
+    memcpy(f->data, data, len);
+    f->data[len] = 0;
+    f->len = len;
+    data_dirty = 1;                 /* lo scrive su disco il desktop */
+}
+
+int app_restore(const char *program, u8 *out, int max)
+{
+    char name[FS_NAME];
+    File *f;
+    data_name(program, name);
+    f = fs_find(name);
+    if (!f) return 0;
+    if (max > f->len) max = f->len;
+    memcpy(out, f->data, max);
+    return max;
+}
+
 static int from_code_flag(void) { return from_code && order[APPS - 1] == CODE; }
 
 static void stop_program(void)
@@ -274,10 +338,16 @@ static void start_program(const char *name, const char *data, int len)
     from_code = 0;
     memset(prog_back, 0, sizeof(prog_back));
     memset(prog_front, 0, sizeof(prog_front));
-    prog_key = 0;
+    memset(app_screen, 0, sizeof(app_screen));
+    prog_key = app_head = app_tail = 0;
+    prog_color = len > 4 && data[3] == '2';
+    win[SCREEN].w = prog_color ? APP_W : CW * CELL + 16;
+    win[SCREEN].h = HEAD + (prog_color ? APP_H + 2 : CH * CELL + 8);
     str_copy(prog_name, name, FS_NAME);
     prog_task = tig_run(name, data, len);
 }
+
+static void open_installed(int slot);
 
 static const char *example_name(int i)
 {
@@ -368,7 +438,7 @@ static void restore_examples(void)
 static void welcome(int first_time)
 {
     rows_used = 0;
-    print(T("Benvenuto in Tiglio OS 0.10", "Welcome to Tiglio OS 0.10"));
+    print(T("Benvenuto in Tiglio OS 0.11", "Welcome to Tiglio OS 0.11"));
     print(disk_text());
     if (first_time) {
         add_file(T("leggimi.txt", "readme.txt"), T("Benvenuto in Tiglio OS!", "Welcome to Tiglio OS!"));
@@ -439,73 +509,58 @@ static void run_file(const char *name)
 static const char *app_name(int id);
 static void save_settings(void);
 
-static void tig_name(int i, char *out)
-{
-    str_copy(out, store_apps[i].id, FS_NAME - 4);
-    str_copy(out + str_len(out), ".tig", 5);
-}
-
-static int store_rows(void) { return SYSTEM_APPS + store_count; }
+/* Righe dello Store: prima le app di sistema, poi il catalogo online. */
+static int store_rows(void) { return SYSTEM_APPS + cat_count; }
 
 static int installed(int row)
 {
-    char name[FS_NAME];
     if (row < SYSTEM_APPS) return !(removed & (1 << row));
-    tig_name(row - SYSTEM_APPS, name);
-    return fs_find(name) != 0;
+    return apps_find(cat_apps[row - SYSTEM_APPS].id) >= 0;
 }
 
-/* Installare un'app la compila sul tuo PC e crea il suo .tig. */
 static void toggle_install(int row)
 {
-    static char out[FS_SIZE];
-    char name[FS_NAME];
-    File *f;
-    int n;
+    int i = row - SYSTEM_APPS;
     if (row < SYSTEM_APPS) {
         removed ^= 1 << row;
         if (removed & (1 << row)) close_window(row);
         save_settings();
         return;
     }
-    tig_name(row - SYSTEM_APPS, name);
-    f = fs_find(name);
-    if (f) {
-        if (str_eq(name, prog_name)) stop_program();
-        f->used = 0;
-    } else {
-        n = tig_build(store_apps[row - SYSTEM_APPS].source, out);
-        if (!n) return;
-        f = fs_create(name);
-        if (!f) { print(T("Disco pieno (massimo 64 file)", "Disk full (64 files at most)")); return; }
-        memcpy(f->data, out, n);
-        f->len = n;
-    }
-    save();
+    if (apps_find(cat_apps[i].id) >= 0) {
+        if (str_eq(cat_apps[i].id, prog_name)) stop_program();
+        apps_remove(cat_apps[i].id);
+    } else store_install(i);
+}
+
+/* Apre l'app installata nel posto "slot" del magazzino. */
+static void open_installed(int slot)
+{
+    const AppEntry *e = apps_entry(slot);
+    const u8 *data;
+    int len;
+    if (!e || !(data = apps_data(slot, &len))) return;
+    bring_front(SCREEN);
+    start_program(e->name, (const char *)data, len);
 }
 
 static void open_app(int row)
 {
-    char name[FS_NAME];
-    File *f;
     if (!installed(row)) return;
-    if (row < SYSTEM_APPS) { bring_front(row); return; }
-    tig_name(row - SYSTEM_APPS, name);
-    f = fs_find(name);
-    bring_front(SCREEN);
-    start_program(name, f->data, f->len);
+    if (row < SYSTEM_APPS) bring_front(row);
+    else open_installed(apps_find(cat_apps[row - SYSTEM_APPS].id));
 }
 
-/* La n-esima icona del desktop e' la riga dello Store ritornata, -1 se non c'e'.
-   La riga SYSTEM_APPS - 1... vedi desktop_item: lo Store sta dopo le app di sistema. */
+/* L'n-esima icona del desktop: app di sistema (0..), -2 lo Store,
+   1000 + posto per le app scaricate, -1 fine. */
 static int desktop_item(int n)
 {
     int i;
     for (i = 0; i < SYSTEM_APPS; i++)
         if (installed(i) && n-- == 0) return i;
-    if (n-- == 0) return -2;                    /* lo Store */
-    for (i = SYSTEM_APPS; i < store_rows(); i++)
-        if (installed(i) && n-- == 0) return i;
+    if (n-- == 0) return -2;
+    for (i = 0; i < APP_SLOTS; i++)
+        if (apps_entry(i) && !str_eq(apps_entry(i)->name, "catalog") && n-- == 0) return 1000 + i;
     return -1;
 }
 
@@ -571,7 +626,7 @@ static void exec(const char *name)
     int i;
     for (i = 0; i < 4; i++)
         if (str_eq(name, apps[i].name)) {
-            if (task_exec(apps[i].name, apps[i].start, apps[i].end - apps[i].start) < 0)
+            if (task_exec(apps[i].name, apps[i].start, apps[i].end - apps[i].start, 8192, 0) < 0)
                 print(T("Troppe attivit\340 o memoria esaurita", "Too many tasks or out of memory"));
             return;
         }
@@ -692,7 +747,8 @@ static void run(char *cmd)
         if (str_eq(arg, "notes")) bring_front(NOTES);
         else if (str_eq(arg, "paint")) bring_front(PAINT);
         else if (str_eq(arg, "about")) bring_front(ABOUT);
-        else print("App: notes, paint, about");
+        else if (apps_find(arg) >= 0 && !str_eq(arg, "catalog")) open_installed(apps_find(arg));
+        else print("App: notes, paint, about, " "installed id");
     } else if (str_eq(cmd, "reboot")) {
         reset(0);
     } else if (str_eq(cmd, "shutdown")) {
@@ -714,7 +770,7 @@ static const char *app_name(int id)
     switch (id) {
     case STORE: return "Store";
     case CODE: return T("Codice", "Code");
-    case SCREEN: return prog_name;
+    case SCREEN: return store_find(prog_name) >= 0 ? T(cat_apps[store_find(prog_name)].name_it, cat_apps[store_find(prog_name)].name_en) : prog_name;
     case ABOUT: return "Info";
     case TERM: return T("Terminale", "Terminal");
     case NOTES: return T("Note", "Notes");
@@ -937,6 +993,14 @@ static void key_event(KeyEvent *e)
         return;
     }
     if (top == SCREEN) {
+        if (prog_color) {
+            if (e->type == EV_KEY) app_push((u8)e->ch);
+            else if (e->type == EV_UP) app_push(1000);
+            else if (e->type == EV_DOWN) app_push(1001);
+            else if (e->type == EV_LEFT) app_push(1002);
+            else if (e->type == EV_RIGHT) app_push(1003);
+            return;
+        }
         if (e->type == EV_KEY) prog_key = (u8)e->ch;
         else if (e->type == EV_UP) prog_key = 'w';
         else if (e->type == EV_DOWN) prog_key = 's';
@@ -1005,6 +1069,8 @@ void kernel_main(BootInfo *bi)
     else setup_step = 1;        /* primo avvio */
 
     mem_init(bi->heap_base, bi->heap_size);
+    apps_init();
+    store_init();
     paging_init();
     task_init();
     pci_scan();
@@ -1031,6 +1097,8 @@ void kernel_main(BootInfo *bi)
             }
             net_poll();
             web_poll();
+            store_poll();
+            if (data_dirty) { data_dirty = 0; save(); }
         }
         if (note_changed && ticks - note_changed >= 100) save();   /* dopo 1 s di pausa */
         if (ticks - last >= 3) {             /* circa 33 fotogrammi al secondo */
@@ -1040,7 +1108,8 @@ void kernel_main(BootInfo *bi)
             seen_y = mouse_y;
             seen_buttons = mouse_buttons;
             mouse_update();
-            if (dirty || prog_task > 0 || ticks - drawn >= (web_loading() ? 15 : 25)) {
+            if (app_dirty) { app_dirty = 0; dirty = 1; }
+            if (dirty || (prog_task > 0 && !prog_color) || ticks - drawn >= (web_loading() || store_busy() ? 12 : 25)) {
                 draw();
                 dirty = 0;
                 drawn = ticks;

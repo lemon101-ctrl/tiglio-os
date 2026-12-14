@@ -12,6 +12,14 @@ BearSSL's `src` and `inc` folders are unmodified. `third_party/bearssl/compat` i
 Certificates expire and get revoked: replace `cacert.pem` with a fresh copy from time to
 time. Tiglio does not check revocation.
 
+## Image decoder
+
+| Part | Where | Author | License |
+|---|---|---|---|
+| stb_image 2.34, PNG/JPEG/GIF | `third_party/stb` | Sean Barrett and contributors, https://github.com/nothings/stb | public domain (or MIT), text at the end of the file |
+
+Unmodified.
+
 ## Fonts (third_party/fonts)
 
 - Noto Sans (Regular, Bold), Copyright 2022 The Noto Project Authors, SIL Open Font License 1.1 ([OFL.txt](third_party/fonts/OFL.txt))

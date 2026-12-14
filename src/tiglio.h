@@ -54,6 +54,8 @@ void gfx_shadow(int x, int y, int w, int h, int r, int spread, int strength);
 void gfx_icon(int id, int x, int y, int size);          /* 0 = 56, 1 = 44, 2 = 24 punti */
 void gfx_glyph(int id, int x, int y, u32 color);
 void gfx_pointer(int style, int x, int y);
+void gfx_image(int x, int y, int w, int h, const u32 *argb);
+void gfx_copy(int x, int y, int w, int h, const u32 *rgb);
 void gfx_wallpaper(int theme);
 int  ui_char(int x, int y, char c, u32 color, int font);
 int  ui_text(int x, int y, const char *s, u32 color, int font);
@@ -117,6 +119,7 @@ typedef struct {
     volatile u64 ticks;     /* tempo di CPU ricevuto */
     volatile u64 work;      /* risultato del lavoro, scritto dall'attivita' */
     u64 wake;               /* programma in attesa fino a questo tick */
+    u64 mem;                /* byte di memoria del programma */
 } Task;
 extern Task tasks[MAX_TASKS];
 void  task_init(void);
@@ -124,7 +127,7 @@ u64   task_schedule(u64 sp);
 Task *task_current(void);
 int   task_create(const char *name, void (*entry)(void));
 int   task_kill(int id);
-int   task_exec(const char *name, const u8 *code, u64 size);
+int   task_exec(const char *name, const u8 *image, u64 size, u64 mem, u64 entry);
 void  task_reap(void);
 int   task_message(char *out);
 u64   task_fault(u64 sp);
@@ -136,7 +139,9 @@ void __writecr3(unsigned __int64);
 #pragma intrinsic(__writecr3)
 extern u64 kernel_cr3;
 void  paging_init(void);
-void *user_space_create(const u8 *code, u64 size, u64 *cr3);
+#define USER_STACK (USER_BASE + 0x800000ULL)    /* 64 KB di stack, oltre gli 8 MB */
+#define USER_STACK_SIZE 0x10000
+void *user_space_create(const u8 *image, u64 size, u64 mem, u64 *cr3);
 
 /* --- cio' che il desktop offre ai programmi --- */
 void app_print(const char *text);                                   /* nel terminale */
@@ -160,10 +165,54 @@ int  lesson_run(const char *source);        /* 1 se compilato e avviato */
 void lesson_stop(void);
 int  lesson_running(void);
 
-/* --- Tiglio Store --- */
-typedef struct { const char *id, *name_it, *name_en, *desc_it, *desc_en, *source; } StoreApp;
-extern const StoreApp store_apps[];
-extern const int store_count;
+/* --- disco a settori e magazzino delle app (apps.c) --- */
+int disk_read(u32 lba, void *out);
+int disk_write(u32 lba, const void *in);
+#define APP_SLOTS 28
+#define APP_MAX   (256 * 1024 - 512)
+typedef struct { char name[20]; char version[8]; u32 len; } AppEntry;
+void apps_init(void);
+const AppEntry *apps_entry(int slot);           /* 0 se il posto e' libero */
+int  apps_find(const char *name);
+const u8 *apps_data(int slot, int *len);
+int  apps_install(const char *name, const char *version, const u8 *data, int len);
+void apps_remove(const char *name);
+
+/* --- Tiglio Store (store.c) --- */
+#define CAT_MAX 40
+typedef struct {
+    char id[20], version[8], author[20], name_it[28], name_en[28], desc_it[90], desc_en[90], sha[65];
+    int game, semi, size;
+} CatApp;
+extern CatApp cat_apps[CAT_MAX];
+extern int cat_count, store_state;
+enum { STORE_IDLE, STORE_LOADING, STORE_READY, STORE_OFFLINE, STORE_FAILED, STORE_DAMAGED, STORE_FULL };
+void store_init(void);
+void store_refresh(void);
+void store_poll(void);
+void store_install(int i);
+int  store_progress(int i);             /* -1 ferma, altrimenti percentuale */
+int  store_find(const char *id);
+int  store_busy(void);
+void store_cancelled(void);
+void sha256_hex(const void *data, int len, char *out);
+
+/* --- scaricamenti (web.c) e immagini (img.c) --- */
+typedef void (*FetchDone)(int ok, u8 *data, int len);
+int  web_fetch(const char *url, FetchDone done);    /* 0 se il browser e' occupato */
+int  web_fetch_busy(void);
+int  web_fetch_bytes(void);
+u32 *img_load(const u8 *data, int len, int max_w, int max_h, int *w, int *h);
+
+/* --- programmi con schermo a colori (.tig versione 2) --- */
+#define APP_W 640
+#define APP_H 400
+void app_present(const u32 *pixels);
+int  app_event(void);                   /* tasto, 0 se nessuno */
+long long app_mouse(void);              /* x | y<<16 | pulsanti<<32 */
+void app_save(const char *program, const u8 *data, int len);
+int  app_restore(const char *program, u8 *out, int max);
+
 extern int layout_it;       /* 1 = tastiera italiana */
 
 /* --- hardware PCI --- */

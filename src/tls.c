@@ -100,3 +100,19 @@ void tls_done(int which, int n)
 
 void tls_flush(void) { br_ssl_engine_flush(&client.eng, 0); }
 int tls_error(void) { return br_ssl_engine_last_error(&client.eng); }
+
+/* Impronta SHA-256 in esadecimale, per controllare cio' che si scarica. */
+void sha256_hex(const void *data, int len, char *out)
+{
+    br_sha256_context c;
+    unsigned char sum[32];
+    int i;
+    br_sha256_init(&c);
+    br_sha256_update(&c, data, (size_t)len);
+    br_sha256_out(&c, sum);
+    for (i = 0; i < 32; i++) {
+        out[i * 2] = "0123456789abcdef"[sum[i] >> 4];
+        out[i * 2 + 1] = "0123456789abcdef"[sum[i] & 15];
+    }
+    out[64] = 0;
+}

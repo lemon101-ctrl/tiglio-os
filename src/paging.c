@@ -26,32 +26,34 @@ void paging_init(void)
     __writecr3(kernel_cr3);
 }
 
-/* Crea lo spazio di un programma. Ritorna il blocco da liberare con kfree. */
-void *user_space_create(const u8 *code, u64 size, u64 *cr3)
+/* Crea lo spazio di un programma: "mem" byte a USER_BASE (con l'immagine
+   all'inizio) e lo stack. Ritorna il blocco da liberare con kfree. */
+void *user_space_create(const u8 *image, u64 size, u64 mem, u64 *cr3)
 {
     void *raw;
-    u64 *top, *l3, *l2, *l1;
-    u8 *pages, *text, *stack;
+    u64 *top, *l3, *l2, *l1, i, count, stack_pages = USER_STACK_SIZE / 4096;
+    u8 *base, *data;
 
-    if (size > 4096) return 0;
-    raw = kmalloc(7 * 4096);
+    if (mem > 0x800000 || size > mem) return 0;
+    count = (mem + 4095) / 4096;
+    raw = kmalloc((3 + 5 + count + stack_pages + 1) * 4096);
     if (!raw) return 0;
-    pages = (u8 *)(((u64)raw + 4095) & ~4095ULL);
-    memset(pages, 0, 6 * 4096);
-    top = (u64 *)pages;
-    l3 = (u64 *)(pages + 4096);
-    l2 = (u64 *)(pages + 2 * 4096);
-    l1 = (u64 *)(pages + 3 * 4096);
-    text = pages + 4 * 4096;
-    stack = pages + 5 * 4096;
-    memcpy(text, code, size);
+    base = (u8 *)(((u64)raw + 4095) & ~4095ULL);
+    memset(base, 0, (3 + 5 + count + stack_pages) * 4096);
+    top = (u64 *)base;
+    l3 = (u64 *)(base + 4096);
+    l2 = (u64 *)(base + 2 * 4096);
+    l1 = (u64 *)(base + 3 * 4096);              /* 5 tabelle: 0-10 MB */
+    data = base + 8 * 4096;
+    memcpy(data, image, size);
 
     top[0] = pml4[0];                           /* il kernel, senza bit USER */
     top[(USER_BASE >> 39) & 511] = (u64)l3 | PRESENT | WRITE | USER;
     l3[0] = (u64)l2 | PRESENT | WRITE | USER;
-    l2[0] = (u64)l1 | PRESENT | WRITE | USER;
-    l1[0] = (u64)text | PRESENT | USER;
-    l1[1] = (u64)stack | PRESENT | WRITE | USER;
+    for (i = 0; i < 5; i++) l2[i] = (u64)(l1 + i * 512) | PRESENT | WRITE | USER;
+    for (i = 0; i < count; i++) l1[i] = (u64)(data + i * 4096) | PRESENT | WRITE | USER;
+    for (i = 0; i < stack_pages; i++)
+        l1[(USER_STACK - USER_BASE) / 4096 + i] = (u64)(data + (count + i) * 4096) | PRESENT | WRITE | USER;
     *cr3 = (u64)top;
     return raw;
 }

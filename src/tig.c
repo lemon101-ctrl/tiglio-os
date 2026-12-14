@@ -277,15 +277,27 @@ int tig_build(const char *source, char *out)
 /* Controlla l'intestazione e avvia il programma. */
 int tig_run(const char *name, const char *data, int len)
 {
-    u32 n = 0;
-    int i;
-    if (len < 9 || data[0] != 'T' || data[1] != 'I' || data[2] != 'G' || data[3] != '1') {
+    u32 v[3] = {0, 0, 0};
+    int i, id;
+    if (len < 9 || data[0] != 'T' || data[1] != 'I' || data[2] != 'G' || (data[3] != '1' && data[3] != '2')) {
         app_print(T("Non \350 un programma .tig", "Not a .tig program"));
         return -1;
     }
-    for (i = 0; i < 4; i++) n |= (u32)(u8)data[4 + i] << (i * 8);
-    if (!n || n > (u32)len - 8) { app_print(T("File .tig rovinato", "Damaged .tig file")); return -1; }
-    i = task_exec(name, (const u8 *)data + 8, n);
-    if (i < 0) app_print(T("Troppe attivit\340 o memoria esaurita", "Too many tasks or out of memory"));
-    return i;
+    for (i = 0; i < 4; i++) v[0] |= (u32)(u8)data[4 + i] << (i * 8);
+    if (data[3] == '1') {           /* Semi: codice in una pagina, variabili nella seconda */
+        if (!v[0] || v[0] > (u32)len - 8 || v[0] > 4096) { app_print(T("File .tig rovinato", "Damaged .tig file")); return -1; }
+        id = task_exec(name, (const u8 *)data + 8, v[0], 8192, 0);
+    } else {                        /* 2: dimensione, memoria, punto di partenza */
+        for (i = 0; i < 4 && len >= 16; i++) {
+            v[1] |= (u32)(u8)data[8 + i] << (i * 8);
+            v[2] |= (u32)(u8)data[12 + i] << (i * 8);
+        }
+        if (!v[0] || len < 16 || v[0] > (u32)len - 16 || v[1] < v[0] || v[1] > 0x800000 || v[2] >= v[0]) {
+            app_print(T("File .tig rovinato", "Damaged .tig file"));
+            return -1;
+        }
+        id = task_exec(name, (const u8 *)data + 16, v[0], v[1], v[2]);
+    }
+    if (id < 0) app_print(T("Troppe attivit\340 o memoria esaurita", "Too many tasks or out of memory"));
+    return id;
 }

@@ -209,6 +209,26 @@ void gfx_pointer(int style, int x, int y)
     }
 }
 
+/* Immagine con trasparenza e immagine piena. */
+void gfx_image(int x, int y, int w, int h, const u32 *p)
+{
+    int i, j;
+    for (j = 0; j < h; j++) {
+        if (y + j < cy0 || y + j >= cy1) continue;
+        for (i = 0; i < w; i++) {
+            u32 c = p[j * w + i];
+            dot(x + i, y + j, c & 0xffffff, (int)(c >> 24));
+        }
+    }
+}
+
+void gfx_copy(int x, int y, int w, int h, const u32 *p)
+{
+    int i, j;
+    for (j = 0; j < h; j++)
+        for (i = 0; i < w; i++) dot(x + i, y + j, p[j * w + i] & 0xffffff, 255);
+}
+
 /* Sfondo: sfumatura diagonale con tre aloni di luce, calcolata una volta. */
 void gfx_wallpaper(int theme)
 {

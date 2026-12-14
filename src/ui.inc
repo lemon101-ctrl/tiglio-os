@@ -11,20 +11,14 @@
 
 enum { HIT_CLOSE = 1, HIT_APP = 100, HIT_DESK = 200, HIT_GET = 300, HIT_OPEN = 340,
        HIT_REMOVE = 380, HIT_CARD = 420, HIT_CAT = 460, HIT_FILE = 500, HIT_FBTN = 600,
-       HIT_SET = 700, HIT_BRUSH = 750, HIT_CHOICE = 800, HIT_NEXT = 850 };
+       HIT_SET = 700, HIT_BRUSH = 750, HIT_CHOICE = 800, HIT_NEXT = 850, HIT_REFRESH = 90 };
 
 static int store_cat, store_scroll, store_follow = 1;
 
 /* ---------- Store ---------- */
 
 /* 0 gioco, 1 strumento */
-static int app_kind(int row)
-{
-    const char *id;
-    if (row < SYSTEM_APPS) return 1;
-    id = store_apps[row - SYSTEM_APPS].id;
-    return str_eq(id, "counter") || str_eq(id, "dice") || str_eq(id, "sketch") || str_eq(id, "stopwatch");
-}
+static int app_kind(int row) { return row < SYSTEM_APPS || !cat_apps[row - SYSTEM_APPS].game; }
 
 static int in_category(int row)
 {
@@ -46,42 +40,71 @@ static void store_action(char action)
 {
     int rows[64], n = store_list(rows), i;
     for (i = 0; i < n && rows[i] != store_row; i++) ;
-    if (i == n) { i = 0; store_row = rows[0]; }
+    if (i == n) { i = 0; if (n) store_row = rows[0]; }
     store_follow = 1;
     if (action == 'a' || action == 'd') {
         store_cat = (store_cat + (action == 'd' ? 1 : 3)) % 4;
         store_scroll = 0;
-        store_list(rows);
-        store_row = rows[0];
-    } else if (action == 'w' && i > 0) store_row = rows[i - 1];
+        if (store_list(rows)) store_row = rows[0];
+    } else if (action == 'r') store_refresh();
+    else if (!n) return;
+    else if (action == 'w' && i > 0) store_row = rows[i - 1];
     else if (action == 's' && i < n - 1) store_row = rows[i + 1];
     else if (action == 'i') toggle_install(store_row);
     else if (action == '\n') open_app(store_row);
 }
 
-static int row_icon(int row) { return row < SYSTEM_APPS ? row : STORE + 1 + row - SYSTEM_APPS; }
+/* Icona di un'app scaricata: la sua se la conosciamo, altrimenti un quadrato
+   colorato con l'iniziale. size 0 = 56 punti. */
+static void app_tile(const char *id, int x, int y)
+{
+    static const char *const known[] = {"bounce", "catch", "counter", "dice", "dodge", "fireworks", "guess", "pong",
+        "reaction", "sketch", "stopwatch", "trail", "calc", "canvas", "snake", "pairs"};
+    static const u32 tint[5] = {0xd9483b, 0x2f6fd0, 0xd97706, 0x6b4fa0, 0x0f766e};
+    char initial[2];
+    int i, h = 0;
+    for (i = 0; i < 16; i++)
+        if (str_eq(id, known[i])) { gfx_icon(STORE + 1 + i, x, y, 0); return; }
+    for (i = 0; id[i]; i++) h += id[i];
+    initial[0] = (char)(id[0] >= 'a' && id[0] <= 'z' ? id[0] - 32 : id[0]);
+    initial[1] = 0;
+    gfx_round(x, y, 56, 56, 14, tint[h % 5], 255);
+    ui_center(x, y + 4, 56, initial, 0xffffff, F_HERO);
+}
 
 static const char *row_name(int row)
 {
     if (row < SYSTEM_APPS) return app_name(row);
-    return T(store_apps[row - SYSTEM_APPS].name_it, store_apps[row - SYSTEM_APPS].name_en);
+    return T(cat_apps[row - SYSTEM_APPS].name_it, cat_apps[row - SYSTEM_APPS].name_en);
 }
 
 static const char *row_text(int row)
 {
     static const char *const it[8] = {"Comandi e programmi", "Scrivi i tuoi appunti", "Disegna a mano libera",
-        "Cos'\xe8 questo sistema", "I tuoi file", "Lingua, sfondo, puntatore", "Schede e ricerca", "Impara a programmare"};
+        "Cos'\350 questo sistema", "I tuoi file", "Lingua, sfondo, puntatore", "Schede e ricerca", "Impara a programmare"};
     static const char *const en[8] = {"Commands and programs", "Write your notes", "Free-hand drawing",
         "About this system", "Your files", "Language, wallpaper, pointer", "Tabs and search", "Learn to program"};
     if (row < SYSTEM_APPS) return T(it[row], en[row]);
-    return T(store_apps[row - SYSTEM_APPS].desc_it, store_apps[row - SYSTEM_APPS].desc_en);
+    return T(cat_apps[row - SYSTEM_APPS].desc_it, cat_apps[row - SYSTEM_APPS].desc_en);
+}
+
+static const char *store_message(void)
+{
+    switch (store_state) {
+    case STORE_LOADING: return T("Aggiorno il catalogo...", "Updating the catalogue...");
+    case STORE_OFFLINE: return T("Store non raggiungibile: controlla la rete", "Store unreachable: check the network");
+    case STORE_FAILED:  return T("Scaricamento non riuscito", "Download failed");
+    case STORE_DAMAGED: return T("File scaricato non valido: non installato", "Downloaded file is not valid: not installed");
+    case STORE_FULL:    return T("Spazio per le app esaurito", "No room for more apps");
+    }
+    return "";
 }
 
 static void draw_store(Window *w, int x, int y)
 {
     static const char *const cat_it[4] = {"Scopri", "Giochi", "Strumenti", "Sistema"};
     static const char *const cat_en[4] = {"Discover", "Games", "Tools", "System"};
-    int rows[64], n = store_list(rows), i, height = w->h - HEAD, top, content, at = 0;
+    int rows[64], n = store_list(rows), i, height = w->h - HEAD, top, content, at = 0, y_window = y;
 
     gfx_rect(x, y, 170, height - 12, SOFT);
     gfx_round(x, y + height - 2 * RADIUS, 170, 2 * RADIUS, RADIUS, SOFT, 255);
@@ -93,7 +116,7 @@ static void draw_store(Window *w, int x, int y)
         ui_text(x + 24, by + 7, T(cat_it[i], cat_en[i]), on ? 0x0f6b47 : INK, on ? F_BOLD : F_BODY);
         ui_hit(x + 10, by, 150, 34, HIT_CAT + i);
     }
-    ui_text(x + 20, y + height - 58, "W S  A D", MUTED, F_SMALL);
+    ui_button(x + 14, y + 222, 142, 30, T("Aggiorna", "Refresh"), 1, HIT_REFRESH);
     ui_text(x + 20, y + height - 40, T("I installa, Invio apre", "I install, Enter opens"), MUTED, F_SMALL);
 
     x += 186;
@@ -127,16 +150,35 @@ static void draw_store(Window *w, int x, int y)
     ui_text(x, top + 6, T(cat_it[store_cat], cat_en[store_cat]), INK, F_TITLE);
     top += 44;
     for (i = 0; i < n; i++) {
-        int row = rows[i], cw = (w->w - 204 - 12) / 2;
+        int row = rows[i], cw = (w->w - 204 - 12) / 2, app = row - SYSTEM_APPS;
         int cx = x + (i % 2) * (cw + 12), cy = top + i / 2 * 92, on = installed(row);
+        int progress = row >= SYSTEM_APPS ? store_progress(app) : -1;
         gfx_round(cx, cy, cw, 82, 14, row == store_row ? 0x2bb583 : RULE, 255);
         gfx_round(cx + 2, cy + 2, cw - 4, 78, 12, ui_hover(cx, cy, cw, 82) ? 0xf7faf9 : 0xffffff, 255);
         ui_hit(cx, cy, cw, 82, HIT_CARD + row);
-        gfx_icon(row_icon(row), cx + 14, cy + 13, 0);
+        if (row < SYSTEM_APPS) gfx_icon(row, cx + 14, cy + 13, 0);
+        else app_tile(cat_apps[app].id, cx + 14, cy + 13);
         ui_fit(cx + 84, cy + 8, row_name(row), INK, F_BOLD, cw - 96);
         ui_fit(cx + 84, cy + 28, row_text(row), MUTED, F_SMALL, cw - 96);
+        if (progress >= 0) {                            /* scaricamento in corso */
+            char percent[8];
+            str_num(percent, progress, 1);
+            str_copy(percent + str_len(percent), "%", 2);
+            gfx_round(cx + 84, cy + 58, 200, 8, 4, RULE, 255);
+            gfx_round(cx + 84, cy + 58, 8 + progress * 192 / 100, 8, 4, ACCENT, 255);
+            ui_text(cx + 294, cy + 52, percent, MUTED, F_SMALL);
+            continue;
+        }
         ui_button(cx + 84, cy + 49, 90, 26, on ? T("Apri", "Open") : T("Ottieni", "Get"), on ? 1 : 0,
                   (on ? HIT_OPEN : HIT_GET) + row);
+        if (row >= SYSTEM_APPS) {                       /* autore e peso veri */
+            char info[48];
+            str_copy(info, cat_apps[app].author, 20);
+            str_copy(info + str_len(info), "  \267  ", 6);
+            str_num(info + str_len(info), (cat_apps[app].size + 1023) / 1024, 1);
+            str_copy(info + str_len(info), " KB", 4);
+            ui_text(cx + 184, cy + 53, info, 0x9ca3af, F_SMALL);
+        }
         if (on) {
             int tx = cx + cw - 38, ty = cy + 49;
             if (ui_hover(tx, ty, 26, 26)) gfx_round(tx, ty, 26, 26, 13, 0xfdecec, 255);
@@ -144,7 +186,12 @@ static void draw_store(Window *w, int x, int y)
             ui_hit(tx, ty, 26, 26, HIT_REMOVE + row);
         }
     }
+    if (!n) ui_text(x, top + 8, T("Niente da mostrare per ora.", "Nothing to show yet."), MUTED, F_BODY);
     gfx_clip_off();
+    if (store_message()[0]) {
+        gfx_round(x, y_window + height - 40, w->w - 204, 28, 14, 0x1b1f24, 235);
+        ui_fit(x + 16, y_window + height - 36, store_message(), 0xffffff, F_SMALL, w->w - 240);
+    }
 }
 
 /* ---------- finestre ---------- */
@@ -243,6 +290,8 @@ static void draw_window(int id, int active)
             ui_text(x + 20, w->y + w->h - 76, T("Premi ancora Elimina per confermare", "Press Delete again to confirm"), 0xc53030, F_BOLD);
         for (i = 0; i < 5; i++)
             ui_button(x + 16 + i * 110, w->y + w->h - 48, 100, 32, file_button(i), i == 0 ? 0 : i == 4 ? 2 : 1, HIT_FBTN + i);
+    } else if (id == SCREEN && prog_color) {
+        gfx_copy(x, y, APP_W, APP_H, app_screen);
     } else if (id == SCREEN) {
         for (j = 0; j < CH; j++)
             for (i = 0; i < CW; i++)
@@ -282,7 +331,7 @@ static void draw_window(int id, int active)
     } else {
         gfx_icon(STORE, x + 24, y + 20, 0);
         ui_text(x + 96, y + 18, "Tiglio OS", INK, F_HERO);
-        ui_text(x + 98, y + 64, T("Versione 0.10", "Version 0.10"), MUTED, F_BODY);
+        ui_text(x + 98, y + 64, T("Versione 0.11", "Version 0.11"), MUTED, F_BODY);
         ui_text(x + 24, y + 102, T("Un sistema operativo scritto da zero.", "An operating system written from scratch."), INK, F_BODY);
         ui_text(x + 24, y + 126, T("Open source, licenza MIT.", "Open source, MIT license."), INK, F_BODY);
         ui_text(x + 24, y + 150, T("Nessun account, nessuna raccolta di dati.", "No accounts, no data collection."), INK, F_BODY);
@@ -297,11 +346,13 @@ static void draw_desktop(void)
     ui_hits_owner(DESK);
     for (n = 0; (item = desktop_item(n)) != -1; n++) {
         int cx = 18 + n / 7 * 96, cy = TOPBAR + 14 + n % 7 * 94;
-        int id = item == -2 ? STORE : item;
-        const char *name = item == -2 ? "Store" : row_name(item);
+        const AppEntry *e = item >= 1000 ? apps_entry(item - 1000) : 0;
+        int k = e ? store_find(e->name) : -1;
+        const char *name = item == -2 ? "Store" : !e ? row_name(item) : k >= 0 ? T(cat_apps[k].name_it, cat_apps[k].name_en) : e->name;
         if (ui_hover(cx, cy, 88, 86)) gfx_round(cx, cy, 88, 86, 14, 0xffffff, 38);
         gfx_shadow(cx + 18, cy + 8, 52, 52, 14, 10, 70);
-        gfx_icon(item == -2 ? id : row_icon(item), cx + 16, cy + 4, 0);
+        if (e) app_tile(e->name, cx + 16, cy + 4);
+        else gfx_icon(item == -2 ? STORE : item, cx + 16, cy + 4, 0);
         ui_center(cx + 1, cy + 63, 88, name, 0x000000, F_SMALL);
         ui_center(cx, cy + 62, 88, name, 0xffffff, F_SMALL);
         ui_hit(cx, cy, 88, 86, HIT_DESK + n);
@@ -417,7 +468,8 @@ static void window_click(int id, int code)
     } else if (id == WEB) {
         web_click(code, mouse_x);
     } else if (id == STORE) {
-        if (code >= HIT_CAT) { store_cat = code - HIT_CAT; store_scroll = 0; store_follow = 0; }
+        if (code == HIT_REFRESH) store_refresh();
+        else if (code >= HIT_CAT) { store_cat = code - HIT_CAT; store_scroll = 0; store_follow = 0; }
         else if (code >= HIT_CARD) store_row = code - HIT_CARD;
         else if (code >= HIT_REMOVE) { store_row = code - HIT_REMOVE; toggle_install(store_row); }
         else if (code >= HIT_OPEN) { store_row = code - HIT_OPEN; open_app(store_row); }
@@ -459,6 +511,7 @@ static void mouse_update(void)
             if (!hit && (code = ui_hit_at(DESK, mouse_x, mouse_y)) >= HIT_DESK) {
                 int item = desktop_item(code - HIT_DESK);
                 if (item == -2) bring_front(STORE);
+                else if (item >= 1000) open_installed(item - 1000);
                 else if (item >= 0) open_app(item);
             }
         }

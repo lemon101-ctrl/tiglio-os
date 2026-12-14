@@ -15,7 +15,7 @@ if ($LASTEXITCODE) { throw 'Errore in user.asm' }
 if ($LASTEXITCODE) { throw 'Errore in isr.asm' }
 
 $objs = @("$out\isr.obj", "$out\user.obj")
-foreach ($name in 'boot', 'hw', 'gfx', 'lib', 'disk', 'mem', 'paging', 'task', 'pci', 'net', 'web', 'tig', 'code', 'kernel') {
+foreach ($name in 'boot', 'hw', 'gfx', 'lib', 'disk', 'mem', 'paging', 'task', 'apps', 'store', 'html', 'pci', 'net', 'web', 'tig', 'code', 'kernel') {
     & $cl /nologo /c /O2 /GS- /Gs1000000 /Zl /W3 "/Fo$out\$name.obj" "$root\src\$name.c"
     if ($LASTEXITCODE) { throw "Errore in $name.c" }
     $objs += "$out\$name.obj"
@@ -54,12 +54,10 @@ if ($LASTEXITCODE) { throw 'Errore nella grafica (serve Pillow)' }
 if ($LASTEXITCODE) { throw 'Errore in art.c' }
 $objs += "$out\art.obj"
 
-# catalogo dello store
-python -I "$root\tools\apps2c.py" "$root\apps" "$out\catalog.c"
-if ($LASTEXITCODE) { throw 'Errore nel catalogo' }
-& $cl /nologo /c /O2 /GS- /Zl /W3 "/I$root\src" "/Fo$out\catalog.obj" "$out\catalog.c"
-if ($LASTEXITCODE) { throw 'Errore in catalog.c' }
-$objs += "$out\catalog.obj"
+# immagini delle pagine web (stb_image)
+& $cl /nologo /c /O2 /GS- /Gs1000000 /Zl /w /X "/I$ssl\compat" "/I$vcinc" "/Fo$out\img.obj" "$root\src\img.c"
+if ($LASTEXITCODE) { throw 'Errore in img.c' }
+$objs += "$out\img.obj"
 
 # lezioni dell'app Codice (le soluzioni vengono controllate)
 python -I "$root\tools\lessons2c.py" "$root\lessons" "$out\lessons.c"

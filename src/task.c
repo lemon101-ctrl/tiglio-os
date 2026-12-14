@@ -106,16 +106,25 @@ int task_create(const char *name, void (*entry)(void))
     return create(name, (u64)entry, 0, 0x08, 0x10, 0, kernel_cr3);
 }
 
-/* Programma in ring 3, con il codice copiato nella sua memoria. */
-int task_exec(const char *name, const u8 *code, u64 size)
+/* Programma in ring 3, con l'immagine copiata nella sua memoria. */
+int task_exec(const char *name, const u8 *image, u64 size, u64 mem, u64 entry)
 {
     u64 cr3;
     int id;
-    void *mem = user_space_create(code, size, &cr3);
-    if (!mem) return -1;
-    id = create(name, USER_BASE, USER_BASE + 2 * 4096 - 8, 0x23, 0x1B, mem, cr3);
-    if (id < 0) kfree(mem);
+    void *space = user_space_create(image, size, mem, &cr3);
+    if (!space) return -1;
+    id = create(name, USER_BASE + entry, USER_STACK + USER_STACK_SIZE - 40, 0x23, 0x1B, space, cr3);
+    if (id < 0) kfree(space);
+    else tasks[id].mem = mem;
     return id;
+}
+
+/* Il puntatore di un programma sta tutto nella sua memoria? */
+static int owned(u64 ptr, u64 len)
+{
+    if (len > 0x800000) return 0;
+    if (ptr >= USER_BASE && ptr + len <= USER_BASE + tasks[current].mem) return 1;
+    return ptr >= USER_STACK && ptr + len <= USER_STACK + USER_STACK_SIZE;
 }
 
 static void release(int id)
@@ -227,11 +236,27 @@ u64 task_syscall(u64 sp)
             app_rect(r[R_RDI], r[R_RSI], r[R_RDX], r[R_RCX], (int)color - 1);
         return sp;
     }
+    if (r[R_RAX] == 100) {              /* mostra lo schermo del programma */
+        if (owned(ptr, APP_W * APP_H * 4)) app_present((const u32 *)ptr);
+        return sp;
+    }
+    if (r[R_RAX] == 106) { r[R_RAX] = (u64)lang_it; return sp; }
+    if (r[R_RAX] == 101) { r[R_RAX] = (u64)app_event(); return sp; }
+    if (r[R_RAX] == 102) { r[R_RAX] = (u64)app_mouse(); return sp; }
+    if (r[R_RAX] == 103) { r[R_RAX] = ticks; return sp; }
+    if (r[R_RAX] == 104) {              /* salva i dati del programma */
+        if (len < FS_SIZE && owned(ptr, len)) app_save(tasks[current].name, (const u8 *)ptr, (int)len);
+        return sp;
+    }
+    if (r[R_RAX] == 105) {
+        r[R_RAX] = len < FS_SIZE && owned(ptr, len) ? (u64)app_restore(tasks[current].name, (u8 *)ptr, (int)len) : 0;
+        return sp;
+    }
     if (r[R_RAX] == 1) {
         char text[61];
         u64 i;
         /* il puntatore deve stare tutto nelle pagine del programma */
-        if (len > 60 || ptr < USER_BASE || ptr > USER_BASE + 2 * 4096 - len) {
+        if (len > 60 || !owned(ptr, len)) {
             post(T("Kernel: richiesta di stampa rifiutata", "Kernel: print request refused"));
             r[R_RAX] = (u64)-1;
             return sp;

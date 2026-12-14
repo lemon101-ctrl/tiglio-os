@@ -4,13 +4,13 @@ A small operating system written from scratch, for learning and for fun.
 
 ![Tiglio OS](docs/screenshot.png)
 
-**Status: early prototype (0.10).** It has only been tested in VirtualBox.
+**Status: early prototype (0.11).** It has only been tested in VirtualBox.
 
 *[Leggimi in italiano](README.it.md)*
 
 ## What it does
 
-- Own UEFI bootloader and x86-64 kernel. The only third-party part is the HTTPS library (see [credits](THIRD_PARTY.md))
+- Own UEFI bootloader and x86-64 kernel. Third-party parts: the HTTPS library, the image decoder and the fonts (see [credits](THIRD_PARTY.md))
 - First-boot setup: language (English or Italian), keyboard, pointer, wallpaper. All changeable later in Settings
 - Desktop and taskbar with icons, movable windows
 - Terminal, notes, paint, file manager and settings
@@ -18,7 +18,8 @@ A small operating system written from scratch, for learning and for fun.
 - Semi, a small language compiled to native x86-64 `.tig` programs, with keys, timing and its own screen ([reference](docs/SEMI.md))
 - Its own graphics engine: anti-aliased text, rounded windows with soft shadows, a dock and drawn icons, all in software
 - Code, an app from the Store that teaches programming: lessons in levels, a manual, an editor and automatic checks
-- Tiglio Store: 12 games and tools by TIGLIO to install and remove; system apps can be removed and installed again (the Store cannot)
+- Tiglio Store: apps downloaded from a [public catalogue](https://github.com/lemon101-ctrl/tiglio-store), with progress, size and SHA-256 check, updates and removal
+- A [C kit](docs/SDK.md) to write full colour apps with mouse and keyboard, compiled to `.tig`
 - `.tig` programs and user programs run in ring 3 with their own page tables; a faulty one is stopped and the system keeps running
 - Preemptive multitasking, up to 8 tasks
 - Files saved to a dedicated ATA disk (64 files of 2 KB); a disk with unknown data is left untouched
@@ -27,12 +28,15 @@ A small operating system written from scratch, for learning and for fun.
 
 ## The browser and its limits
 
-The browser is Tiglio's own code; encryption is done by BearSSL. It shows the text,
-headings and links of a page, in up to 4 tabs (F8 or click; `+` and `-` open and close):
-no CSS, JavaScript, images or forms, one page loading at a time.
-Sites that only work with JavaScript (YouTube, Gmail and the like) do not work. BearSSL
-speaks TLS 1.2, so a site that requires TLS 1.3 will not open. A page with a bad
-certificate is not opened.
+![A page in the Tiglio browser](docs/screenshot-web.png)
+
+The browser is Tiglio's own code; encryption is done by BearSSL and PNG, JPEG and GIF
+images are decoded by stb_image. It shows text, links, images and part of a page's style
+(colours, backgrounds, bold, headings, centring, hidden parts), in up to 4 tabs.
+It does **not** do CSS layout (columns, flex, grid), JavaScript, forms, SVG or WebP, so
+pages look simpler than in Chrome or Firefox, and sites that need JavaScript (YouTube,
+Gmail and the like) do not work. It speaks TLS 1.2, so a site that requires TLS 1.3 will
+not open. A page with a bad certificate is not opened. Images load one at a time.
 
 Searches go to [DuckDuckGo](https://duckduckgo.com), which sees what you search under its
 own rules. Tiglio itself collects nothing. The browser is young and has had no security
@@ -64,11 +68,12 @@ end
 
 The whole language is in [docs/SEMI.md](docs/SEMI.md).
 
-## The Store today
+## The Store
 
-The catalogue is the [apps](apps) folder of this repository, built into the system: a new
-app arrives with a new build. Downloading new apps and updates while the system runs is
-not done yet: it needs a public catalogue and signed downloads.
+The system reads the catalogue from [tiglio-store](https://github.com/lemon101-ctrl/tiglio-store)
+over HTTPS and downloads an app when you ask for it. Only the maintainer can publish
+([how](docs/SDK.md#publishing)). GitHub sees the IP address of who downloads. The files are
+checked against the SHA-256 written in the catalogue; they are not signed with a separate key.
 
 ## Run it (Windows)
 

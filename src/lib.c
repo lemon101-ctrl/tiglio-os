@@ -6,18 +6,19 @@
 File fs[FS_FILES];
 int lang_it = 0;
 
+void __movsb(unsigned char *, unsigned char const *, unsigned __int64);
+void __stosb(unsigned char *, unsigned char, unsigned __int64);
+#pragma intrinsic(__movsb, __stosb)
+
 void *memset(void *d, int c, unsigned __int64 n)
 {
-    volatile u8 *p = d;
-    while (n--) *p++ = (u8)c;
+    __stosb(d, (u8)c, n);
     return d;
 }
 
 void *memcpy(void *d, const void *s, unsigned __int64 n)
 {
-    volatile u8 *p = d;
-    const u8 *q = s;
-    while (n--) *p++ = *q++;
+    __movsb(d, s, n);
     return d;
 }
 
