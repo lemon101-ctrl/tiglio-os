@@ -88,10 +88,17 @@ Status efi_main(void *image, SystemTable *st)
     if (attempt == 3) return 1;
 
     info.ram_bytes = 0;
+    info.heap_base = info.heap_size = 0;
     for (off = 0; off < size; off += desc) {
         u32 type = *(u32 *)(map + off);
+        u64 phys = *(u64 *)(map + off + 8);
         u64 pages = *(u64 *)(map + off + 24);
         if ((type >= 1 && type <= 4) || type == 7) info.ram_bytes += pages * 4096;
+        /* solo memoria convenzionale: stack e tabelle del firmware restano fuori */
+        if (type == 7 && phys >= 0x100000 && pages * 4096 > info.heap_size) {
+            info.heap_base = phys;
+            info.heap_size = pages * 4096;
+        }
     }
 
     kernel_main(&info);

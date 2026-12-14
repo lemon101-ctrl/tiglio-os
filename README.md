@@ -5,7 +5,7 @@ A tiny operating system written from scratch, for learning and for fun.
 
 ![Tiglio OS](docs/screenshot.png)
 
-**Status: early prototype (0.2).** It runs in a virtual machine.
+**Status: early prototype (0.3).** It runs in a virtual machine.
 
 ## What it does
 
@@ -15,6 +15,8 @@ A tiny operating system written from scratch, for learning and for fun.
 - Terminal, notes and paint apps
 - File system saved to a dedicated ATA data disk, surviving power-off
 - A disk that contains unknown data is left untouched (files stay in RAM)
+- Kernel memory allocator (`mem`, `memtest`)
+- Preemptive round-robin multitasking, up to 8 tasks (`primes`, `ps`, `kill N`); tasks are not isolated yet
 - No network, no accounts, no data collection
 
 ## Run it (Windows)
@@ -35,10 +37,9 @@ The keyboard layout is US for now.
 
 ## Roadmap
 
-1. Memory allocator and multitasking
-2. User programs isolated from the kernel
-3. Italian keyboard layout, Linux and macOS builds
-4. A small programming language to write apps inside Tiglio
+1. User programs isolated from the kernel
+2. Italian keyboard layout, Linux and macOS builds
+3. A small programming language to write apps inside Tiglio
 
 ## License
 

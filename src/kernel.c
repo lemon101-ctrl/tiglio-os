@@ -127,6 +127,61 @@ static void reset(int type)
     _enable();
 }
 
+/* Attivita' dimostrativa: cerca numeri primi senza mai cedere la CPU. */
+static void primes_task(void)
+{
+    Task *me = task_current();
+    u64 n, d;
+    for (n = 2;; n++) {
+        for (d = 2; d * d <= n && n % d; d++) ;
+        if (d * d > n) me->work = n;
+    }
+}
+
+static void list_tasks(void)
+{
+    int i;
+    for (i = 0; i < MAX_TASKS; i++) {
+        char out[COLS + 1], num[24];
+        if (!tasks[i].used) continue;
+        str_num(out, i, 1);
+        str_copy(out + str_len(out), "  ", 3);
+        str_copy(out + str_len(out), tasks[i].name, 12);
+        str_copy(out + str_len(out), "  cpu ", 7);
+        str_num(num, tasks[i].ticks, 1);
+        str_copy(out + str_len(out), num, 20);
+        if (i) {
+            str_copy(out + str_len(out), "  primo ", 9);
+            str_num(num, tasks[i].work, 1);
+            str_copy(out + str_len(out), num, 20);
+        }
+        print(out);
+    }
+}
+
+/* Prende e restituisce blocchi di misure diverse controllando che non si sovrappongano. */
+static void memory_test(void)
+{
+    u8 *p[64];
+    u64 size[64], i, j, round, before = mem_free_bytes();
+    int ok = 1;
+
+    for (round = 0; round < 20; round++) {
+        for (i = 0; i < 64; i++) {
+            size[i] = 1 + (i * 977 + round * 131) % 5000;
+            p[i] = kmalloc(size[i]);
+            if (!p[i]) ok = 0; else memset(p[i], (int)i, size[i]);
+        }
+        for (i = 0; i < 64; i++)
+            for (j = 0; p[i] && j < size[i]; j++)
+                if (p[i][j] != (u8)i) ok = 0;
+        for (i = 0; i < 64; i += 2) kfree(p[i]);
+        for (i = 1; i < 64; i += 2) kfree(p[i]);
+    }
+    if (mem_free_bytes() != before) ok = 0;
+    print(ok ? "Test memoria: OK (1280 blocchi)" : "Test memoria: ERRORE");
+}
+
 static void run(char *cmd)
 {
     char *arg = cmd, *rest;
@@ -144,6 +199,7 @@ static void run(char *cmd)
         print("help  clear  about  echo  time  uptime  mem");
         print("ls  cat FILE  write FILE TESTO  rm FILE");
         print("open notes|paint|about   disk  reboot  shutdown");
+        print("primes  ps  kill N  memtest");
         print("F1 terminale  F2 note  F3 disegno  F4 info  Esc chiudi");
     } else if (str_eq(cmd, "clear")) {
         rows_used = 0;
@@ -159,6 +215,18 @@ static void run(char *cmd)
         print_value("Acceso da ", ticks / 100, " secondi");
     } else if (str_eq(cmd, "mem")) {
         print_value("RAM rilevata: ", boot->ram_bytes / (1024 * 1024), " MB");
+        print_value("Libera per il kernel: ", mem_free_bytes() / 1024, " KB");
+    } else if (str_eq(cmd, "memtest")) {
+        memory_test();
+    } else if (str_eq(cmd, "primes")) {
+        int id = task_create("primi", primes_task);
+        if (id < 0) print("Troppe attivita' o memoria esaurita");
+        else print_value("Avviata l'attivita' ", id, "");
+    } else if (str_eq(cmd, "ps")) {
+        list_tasks();
+    } else if (str_eq(cmd, "kill")) {
+        if (arg[0] >= '0' && arg[0] <= '9' && !arg[1] && task_kill(arg[0] - '0')) print("Fermata");
+        else print("Uso: kill N (vedi ps, il desktop non si ferma)");
     } else if (str_eq(cmd, "ls")) {
         for (i = 0; i < FS_FILES; i++)
             if (fs[i].used) {
@@ -323,7 +391,7 @@ static void draw_window(int id, int active)
         }
         gfx_text(x + 200, y + CH * CELL + 14, "1-6 colore, c pulisci", 0x20242b, 2);
     } else {
-        gfx_text(x + 20, y + 20, "Tiglio OS 0.2", 0x2f6f48, 4);
+        gfx_text(x + 20, y + 20, "Tiglio OS 0.3", 0x2f6f48, 4);
         gfx_text(x + 20, y + 72, "Un sistema operativo da zero.", 0x20242b, 2);
         gfx_text(x + 20, y + 100, "Open source, licenza MIT.", 0x20242b, 2);
         gfx_text(x + 20, y + 128, "Nessun account, nessuna raccolta", 0x20242b, 2);
@@ -372,7 +440,7 @@ void kernel_main(BootInfo *bi)
     mouse_x = screen_w / 2;
     mouse_y = screen_h / 2;
 
-    print("Benvenuto in Tiglio OS 0.2");
+    print("Benvenuto in Tiglio OS 0.3");
     print("Scrivi help per i comandi");
 
     if (!disk_init()) {             /* primo avvio o nessun disco */
@@ -383,6 +451,8 @@ void kernel_main(BootInfo *bi)
     }
     print(disk_text());
 
+    mem_init(bi->heap_base, bi->heap_size);
+    task_init();
     interrupts_init();
     for (;;) {
         while (input_key(&e)) key_event(&e);

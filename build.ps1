@@ -13,7 +13,7 @@ $bin = Split-Path $cl
 if ($LASTEXITCODE) { throw 'Errore in isr.asm' }
 
 $objs = @("$out\isr.obj")
-foreach ($name in 'boot', 'hw', 'gfx', 'lib', 'disk', 'kernel') {
+foreach ($name in 'boot', 'hw', 'gfx', 'lib', 'disk', 'mem', 'task', 'kernel') {
     & $cl /nologo /c /O2 /GS- /Gs1000000 /Zl /W3 "/Fo$out\$name.obj" "$root\src\$name.c"
     if ($LASTEXITCODE) { throw "Errore in $name.c" }
     $objs += "$out\$name.obj"

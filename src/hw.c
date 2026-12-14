@@ -75,7 +75,7 @@ static void mouse(u8 byte)
     mouse_buttons = packet[0] & 7;
 }
 
-void interrupt_handler(u64 vector)
+u64 interrupt_handler(u64 vector, u64 sp)
 {
     if (vector < 32) {                              /* eccezione: kernel panic */
         char n[24];
@@ -87,11 +87,12 @@ void interrupt_handler(u64 vector)
         _disable();
         for (;;) __halt();
     }
-    if (vector == 32) ticks++;
+    if (vector == 32) { ticks++; sp = task_schedule(sp); }
     else if (vector == 33) keyboard(__inbyte(0x60));
     else if (vector == 44) mouse(__inbyte(0x60));
     if (vector >= 40) __outbyte(0xA0, 0x20);
     __outbyte(0x20, 0x20);
+    return sp;
 }
 
 static void wait_write(void) { int n = 100000; while (n-- && (__inbyte(0x64) & 2)) ; }

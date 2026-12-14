@@ -28,35 +28,43 @@ load_gdt ENDP
 
 common:
         push    rax
+        push    rbx
         push    rcx
         push    rdx
+        push    rsi
+        push    rdi
+        push    rbp
         push    r8
         push    r9
         push    r10
         push    r11
-        sub     rsp, 128
-        movups  [rsp+32], xmm0
-        movups  [rsp+48], xmm1
-        movups  [rsp+64], xmm2
-        movups  [rsp+80], xmm3
-        movups  [rsp+96], xmm4
-        movups  [rsp+112], xmm5
-        mov     rcx, [rsp+184]
+        push    r12
+        push    r13
+        push    r14
+        push    r15
+        sub     rsp, 544            ; shadow space + stato FPU/SSE
+        fxsave  [rsp+32]
+        mov     rcx, [rsp+664]      ; numero del vettore
+        mov     rdx, rsp
         cld
-        call    interrupt_handler
-        movups  xmm0, [rsp+32]
-        movups  xmm1, [rsp+48]
-        movups  xmm2, [rsp+64]
-        movups  xmm3, [rsp+80]
-        movups  xmm4, [rsp+96]
-        movups  xmm5, [rsp+112]
-        add     rsp, 128
+        call    interrupt_handler   ; ritorna lo stack da riprendere
+        mov     rsp, rax
+        fxrstor [rsp+32]
+        add     rsp, 544
+        pop     r15
+        pop     r14
+        pop     r13
+        pop     r12
         pop     r11
         pop     r10
         pop     r9
         pop     r8
+        pop     rbp
+        pop     rdi
+        pop     rsi
         pop     rdx
         pop     rcx
+        pop     rbx
         pop     rax
         add     rsp, 16
         iretq

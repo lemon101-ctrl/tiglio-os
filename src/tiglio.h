@@ -26,6 +26,7 @@ typedef struct {
     u32 width, height, pitch;
     int rgb;            /* 1 se il framebuffer e' RGB invece di BGR */
     u64 ram_bytes;
+    u64 heap_base, heap_size;   /* la regione libera piu' grande */
     void *reset_system; /* servizio UEFI runtime per riavvio/spegnimento */
 } BootInfo;
 
@@ -61,6 +62,29 @@ enum { DISK_NONE, DISK_OK, DISK_FOREIGN, DISK_ERROR };
 extern int disk_state;
 int disk_init(void);    /* 1 se ha caricato i file dal disco */
 int disk_save(void);    /* 1 se salvato */
+
+/* --- memoria --- */
+void mem_init(u64 base, u64 size);
+void *kmalloc(u64 size);
+void kfree(void *p);
+u64  mem_free_bytes(void);
+
+/* --- attivita' --- */
+#define MAX_TASKS 8
+typedef struct {
+    int used;
+    char name[12];
+    u64 sp;
+    u8 *stack;
+    volatile u64 ticks;     /* tempo di CPU ricevuto */
+    volatile u64 work;      /* risultato del lavoro, scritto dall'attivita' */
+} Task;
+extern Task tasks[MAX_TASKS];
+void  task_init(void);
+u64   task_schedule(u64 sp);
+Task *task_current(void);
+int   task_create(const char *name, void (*entry)(void));
+int   task_kill(int id);
 
 /* --- stringhe --- */
 int  str_len(const char *s);
