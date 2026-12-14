@@ -2,6 +2,8 @@
 #include "tiglio.h"
 
 void load_gdt(void);
+void load_tss(void);
+void isr_syscall(void);
 extern u64 isr_table[48];
 
 #pragma pack(push, 1)
@@ -77,8 +79,12 @@ static void mouse(u8 byte)
 
 u64 interrupt_handler(u64 vector, u64 sp)
 {
-    if (vector < 32) {                              /* eccezione: kernel panic */
+    if (vector == 128) return task_syscall(sp);
+    if (vector < 32) {
         char n[24];
+        /* CS salvato: se l'errore viene dal ring 3 muore solo il programma */
+        if (((u64 *)(sp + 544))[18] & 3) return task_fault(sp);
+        /* altrimenti e' un errore del kernel: panic */
         str_num(n, vector, 1);
         gfx_rect(0, 0, screen_w, screen_h, 0x7a1f1f);
         gfx_text(40, 40, "KERNEL PANIC - eccezione CPU n.", 0xffffff, 2);
@@ -135,6 +141,15 @@ void interrupts_init(void)
         idt[i].mid = (u16)(a >> 16);
         idt[i].hi = (u32)(a >> 32);
     }
+    {                                       /* int 80h, chiamabile dal ring 3 */
+        u64 a = (u64)isr_syscall;
+        idt[128].lo = (u16)a;
+        idt[128].sel = 0x08;
+        idt[128].flags = 0xEE;
+        idt[128].mid = (u16)(a >> 16);
+        idt[128].hi = (u32)(a >> 32);
+    }
+    load_tss();
     idtr.limit = sizeof(idt) - 1;
     idtr.base = (u64)idt;
     __lidt(&idtr);

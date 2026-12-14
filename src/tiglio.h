@@ -71,10 +71,14 @@ u64  mem_free_bytes(void);
 
 /* --- attivita' --- */
 #define MAX_TASKS 8
+#define USER_BASE 0x8000000000ULL   /* dove ogni programma vede se stesso */
+enum { TASK_FREE, TASK_RUNNING, TASK_DEAD };
 typedef struct {
     int used;
     char name[12];
     u64 sp;
+    u64 cr3;
+    void *user_mem;         /* 0 per le attivita' del kernel */
     u8 *stack;
     volatile u64 ticks;     /* tempo di CPU ricevuto */
     volatile u64 work;      /* risultato del lavoro, scritto dall'attivita' */
@@ -85,6 +89,19 @@ u64   task_schedule(u64 sp);
 Task *task_current(void);
 int   task_create(const char *name, void (*entry)(void));
 int   task_kill(int id);
+int   task_exec(const char *name, const u8 *code, u64 size);
+void  task_reap(void);
+int   task_message(char *out);
+u64   task_fault(u64 sp);
+u64   task_syscall(u64 sp);
+void  set_kernel_stack(u64 top);
+
+/* --- pagine --- */
+void __writecr3(unsigned __int64);
+#pragma intrinsic(__writecr3)
+extern u64 kernel_cr3;
+void  paging_init(void);
+void *user_space_create(const u8 *code, u64 size, u64 *cr3);
 
 /* --- stringhe --- */
 int  str_len(const char *s);

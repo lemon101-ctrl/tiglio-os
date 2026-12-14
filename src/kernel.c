@@ -143,7 +143,7 @@ static void list_tasks(void)
     int i;
     for (i = 0; i < MAX_TASKS; i++) {
         char out[COLS + 1], num[24];
-        if (!tasks[i].used) continue;
+        if (tasks[i].used != TASK_RUNNING) continue;
         str_num(out, i, 1);
         str_copy(out + str_len(out), "  ", 3);
         str_copy(out + str_len(out), tasks[i].name, 12);
@@ -182,6 +182,26 @@ static void memory_test(void)
     print(ok ? "Test memoria: OK (1280 blocchi)" : "Test memoria: ERRORE");
 }
 
+/* programmi in ring 3, definiti in user.asm */
+extern u8 ciao_start[], ciao_end[], crash_start[], crash_end[];
+extern u8 priv_start[], priv_end[], spia_start[], spia_end[];
+
+static void exec(const char *name)
+{
+    static const struct { const char *name; u8 *start, *end; } apps[4] = {
+        {"ciao", ciao_start, ciao_end}, {"crash", crash_start, crash_end},
+        {"priv", priv_start, priv_end}, {"spia", spia_start, spia_end}
+    };
+    int i;
+    for (i = 0; i < 4; i++)
+        if (str_eq(name, apps[i].name)) {
+            if (task_exec(apps[i].name, apps[i].start, apps[i].end - apps[i].start) < 0)
+                print("Troppe attivita' o memoria esaurita");
+            return;
+        }
+    print("Programmi: ciao, crash, priv, spia");
+}
+
 static void run(char *cmd)
 {
     char *arg = cmd, *rest;
@@ -200,6 +220,7 @@ static void run(char *cmd)
         print("ls  cat FILE  write FILE TESTO  rm FILE");
         print("open notes|paint|about   disk  reboot  shutdown");
         print("primes  ps  kill N  memtest");
+        print("exec ciao|crash|priv|spia");
         print("F1 terminale  F2 note  F3 disegno  F4 info  Esc chiudi");
     } else if (str_eq(cmd, "clear")) {
         rows_used = 0;
@@ -222,6 +243,8 @@ static void run(char *cmd)
         int id = task_create("primi", primes_task);
         if (id < 0) print("Troppe attivita' o memoria esaurita");
         else print_value("Avviata l'attivita' ", id, "");
+    } else if (str_eq(cmd, "exec")) {
+        exec(arg);
     } else if (str_eq(cmd, "ps")) {
         list_tasks();
     } else if (str_eq(cmd, "kill")) {
@@ -391,7 +414,7 @@ static void draw_window(int id, int active)
         }
         gfx_text(x + 200, y + CH * CELL + 14, "1-6 colore, c pulisci", 0x20242b, 2);
     } else {
-        gfx_text(x + 20, y + 20, "Tiglio OS 0.3", 0x2f6f48, 4);
+        gfx_text(x + 20, y + 20, "Tiglio OS 0.4", 0x2f6f48, 4);
         gfx_text(x + 20, y + 72, "Un sistema operativo da zero.", 0x20242b, 2);
         gfx_text(x + 20, y + 100, "Open source, licenza MIT.", 0x20242b, 2);
         gfx_text(x + 20, y + 128, "Nessun account, nessuna raccolta", 0x20242b, 2);
@@ -440,7 +463,7 @@ void kernel_main(BootInfo *bi)
     mouse_x = screen_w / 2;
     mouse_y = screen_h / 2;
 
-    print("Benvenuto in Tiglio OS 0.3");
+    print("Benvenuto in Tiglio OS 0.4");
     print("Scrivi help per i comandi");
 
     if (!disk_init()) {             /* primo avvio o nessun disco */
@@ -452,10 +475,16 @@ void kernel_main(BootInfo *bi)
     print(disk_text());
 
     mem_init(bi->heap_base, bi->heap_size);
+    paging_init();
     task_init();
     interrupts_init();
     for (;;) {
         while (input_key(&e)) key_event(&e);
+        {
+            char message[64];
+            while (task_message(message)) print(message);
+            task_reap();
+        }
         if (note_changed && ticks - note_changed >= 100) save();   /* dopo 1 s di pausa */
         if (ticks - last >= 3) {             /* circa 33 fotogrammi al secondo */
             last = ticks;

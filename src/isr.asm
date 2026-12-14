@@ -6,10 +6,14 @@ ALIGN 16
 gdt     dq 0
         dq 00AF9A000000FFFFh    ; 08h codice 64 bit
         dq 00CF92000000FFFFh    ; 10h dati
-gdtr    dw 23
+        dq 00CFF2000000FFFFh    ; 18h dati utente
+        dq 00AFFA000000FFFFh    ; 20h codice utente
+        dq 0, 0                 ; 28h TSS (riempito da load_gdt)
+gdtr    dw 55
         dq OFFSET gdt
+tss     db 104 dup (0)
 
-PUBLIC isr_table
+PUBLIC isr_table, isr_syscall
 
 .code
 load_gdt PROC
@@ -25,6 +29,36 @@ load_gdt PROC
         push    rax
         DB      48h, 0CBh       ; retfq: ricarica CS
 load_gdt ENDP
+
+; descrittore del TSS e caricamento (dopo load_gdt)
+load_tss PROC
+        mov     word ptr [tss+102], 104         ; nessuna mappa di porte I/O
+        lea     rax, tss
+        mov     word ptr [gdt+40], 103
+        mov     word ptr [gdt+42], ax
+        shr     rax, 16
+        mov     byte ptr [gdt+44], al
+        mov     byte ptr [gdt+45], 89h
+        mov     byte ptr [gdt+46], 0
+        mov     byte ptr [gdt+47], ah
+        shr     rax, 16
+        mov     dword ptr [gdt+48], eax
+        mov     ax, 28h
+        ltr     ax
+        ret
+load_tss ENDP
+
+; stack del kernel usato quando un interrupt arriva dal ring 3 (TSS.RSP0)
+set_kernel_stack PROC
+        mov     qword ptr [tss+4], rcx
+        ret
+set_kernel_stack ENDP
+
+isr_syscall PROC
+        push    0
+        push    128
+        jmp     common
+isr_syscall ENDP
 
 common:
         push    rax

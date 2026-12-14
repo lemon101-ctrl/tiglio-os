@@ -1,19 +1,45 @@
 /* Multitasking preemptivo a turni: il timer cambia attivita' 100 volte al
-   secondo. Le attivita' condividono la memoria del kernel (non c'e' ancora
-   isolamento). SPDX-License-Identifier: MIT */
+   secondo. Le attivita' del kernel condividono la sua memoria; i programmi
+   utente girano in ring 3 con tabelle delle pagine proprie.
+   SPDX-License-Identifier: MIT */
 #include "tiglio.h"
 
 #define STACK_SIZE  (16 * 1024)
 #define FRAME_AREA  544            /* 32 byte di shadow space + 512 di fxsave */
 #define FRAME_QWORDS 22            /* 15 registri, vettore, errore, 5 di iretq */
 
+/* posizioni nel frame salvato da isr.asm */
+enum { R_RSI = 10, R_RDI = 9, R_RAX = 14, R_VECTOR = 15, R_RIP = 17, R_CS = 18 };
+
 Task tasks[MAX_TASKS];
 static int current;
 static int started;
 
+/* messaggi dei programmi: li stampa il desktop, non l'interrupt */
+#define MESSAGES 16
+static char messages[MESSAGES][64];
+static volatile u32 msg_head, msg_tail;
+
+static void post(const char *text)
+{
+    u32 next = (msg_head + 1) % MESSAGES;
+    if (next == msg_tail) return;           /* coda piena: si perde */
+    str_copy(messages[msg_head], text, 64);
+    msg_head = next;
+}
+
+int task_message(char *out)
+{
+    if (msg_tail == msg_head) return 0;
+    str_copy(out, messages[msg_tail], 64);
+    msg_tail = (msg_tail + 1) % MESSAGES;
+    return 1;
+}
+
 void task_init(void)
 {
-    tasks[0].used = 1;
+    tasks[0].used = TASK_RUNNING;
+    tasks[0].cr3 = kernel_cr3;
     str_copy(tasks[0].name, "desktop", sizeof(tasks[0].name));
     started = 1;
 }
@@ -25,14 +51,17 @@ u64 task_schedule(u64 sp)
     tasks[current].sp = sp;
     tasks[current].ticks++;
     do current = (current + 1) % MAX_TASKS;
-    while (!tasks[current].used);
+    while (tasks[current].used != TASK_RUNNING);
+    if (tasks[current].user_mem)            /* stack da usare al prossimo interrupt */
+        set_kernel_stack(((u64)tasks[current].stack + STACK_SIZE) & ~15ULL);
+    __writecr3(tasks[current].cr3);
     return tasks[current].sp;
 }
 
 Task *task_current(void) { return &tasks[current]; }
 
-/* Ritorna il numero della nuova attivita', oppure -1. */
-int task_create(const char *name, void (*entry)(void))
+static int create(const char *name, u64 rip, u64 rsp, u64 cs, u64 ss,
+                  void *user_mem, u64 cr3)
 {
     u64 top, *frame;
     u8 *stack, *area;
@@ -46,32 +75,116 @@ int task_create(const char *name, void (*entry)(void))
 
     top = ((u64)stack + STACK_SIZE) & ~15ULL;
     frame = (u64 *)(top - FRAME_QWORDS * 8);
-    frame[17] = (u64)entry;        /* RIP */
-    frame[18] = 0x08;              /* CS */
-    frame[19] = 0x202;             /* RFLAGS: interrupt abilitati */
-    frame[20] = top - 8;           /* RSP */
-    frame[21] = 0x10;              /* SS */
+    frame[R_RIP] = rip;
+    frame[R_CS] = cs;
+    frame[19] = 0x202;                     /* RFLAGS: interrupt abilitati */
+    frame[20] = rsp ? rsp : top - 8;       /* RSP */
+    frame[21] = ss;
     area = (u8 *)frame - FRAME_AREA;
     *(u16 *)(area + 32) = 0x037F;          /* controllo FPU */
     *(u32 *)(area + 32 + 24) = 0x1F80;     /* MXCSR */
 
     _disable();
     tasks[id].stack = stack;
+    tasks[id].user_mem = user_mem;
+    tasks[id].cr3 = cr3;
     tasks[id].sp = (u64)area;
     tasks[id].ticks = 0;
     tasks[id].work = 0;
     str_copy(tasks[id].name, name, sizeof(tasks[id].name));
-    tasks[id].used = 1;
+    tasks[id].used = TASK_RUNNING;
     _enable();
     return id;
 }
 
+/* Attivita' del kernel. Ritorna il suo numero, oppure -1. */
+int task_create(const char *name, void (*entry)(void))
+{
+    return create(name, (u64)entry, 0, 0x08, 0x10, 0, kernel_cr3);
+}
+
+/* Programma in ring 3, con il codice copiato nella sua memoria. */
+int task_exec(const char *name, const u8 *code, u64 size)
+{
+    u64 cr3;
+    int id;
+    void *mem = user_space_create(code, size, &cr3);
+    if (!mem) return -1;
+    id = create(name, USER_BASE, USER_BASE + 2 * 4096 - 8, 0x23, 0x1B, mem, cr3);
+    if (id < 0) kfree(mem);
+    return id;
+}
+
+static void release(int id)
+{
+    kfree(tasks[id].stack);
+    kfree(tasks[id].user_mem);
+    tasks[id].user_mem = 0;
+    tasks[id].used = TASK_FREE;
+}
+
 int task_kill(int id)
 {
-    if (id <= 0 || id >= MAX_TASKS || id == current || !tasks[id].used) return 0;
+    if (id <= 0 || id >= MAX_TASKS || id == current || tasks[id].used != TASK_RUNNING) return 0;
     _disable();
-    tasks[id].used = 0;
+    tasks[id].used = TASK_DEAD;
     _enable();
-    kfree(tasks[id].stack);
+    release(id);
     return 1;
+}
+
+/* Il desktop libera la memoria dei programmi finiti (non possono farlo da soli). */
+void task_reap(void)
+{
+    int id;
+    for (id = 1; id < MAX_TASKS; id++)
+        if (tasks[id].used == TASK_DEAD) release(id);
+}
+
+static void end_current(const char *why, u64 number)
+{
+    char out[64], num[24];
+    str_copy(out, tasks[current].name, 12);
+    str_copy(out + str_len(out), why, 40);
+    if (number) {
+        str_num(num, number, 1);
+        str_copy(out + str_len(out), num, 8);
+    }
+    post(out);
+    tasks[current].used = TASK_DEAD;
+}
+
+/* Un programma ha causato un'eccezione: muore solo lui. */
+u64 task_fault(u64 sp)
+{
+    u64 *r = (u64 *)(sp + FRAME_AREA);
+    end_current(" fermato: eccezione CPU ", r[R_VECTOR]);
+    return task_schedule(sp);
+}
+
+u64 task_syscall(u64 sp)
+{
+    u64 *r = (u64 *)(sp + FRAME_AREA);
+    u64 ptr = r[R_RDI], len = r[R_RSI];
+
+    if (!tasks[current].user_mem) return sp;
+    if (r[R_RAX] == 0) {
+        end_current(" ha finito", 0);
+        return task_schedule(sp);
+    }
+    if (r[R_RAX] == 1) {
+        char text[61];
+        u64 i;
+        /* il puntatore deve stare tutto nelle pagine del programma */
+        if (len > 60 || ptr < USER_BASE || ptr > USER_BASE + 2 * 4096 - len) {
+            post("Kernel: richiesta di stampa rifiutata");
+            r[R_RAX] = (u64)-1;
+            return sp;
+        }
+        for (i = 0; i < len; i++) text[i] = ((const char *)ptr)[i];
+        text[len] = 0;
+        post(text);
+        r[R_RAX] = 0;
+    }
+    return sp;
 }
