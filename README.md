@@ -4,7 +4,7 @@ A small operating system written from scratch, for learning and for fun.
 
 ![Tiglio OS](docs/screenshot.png)
 
-**Status: early prototype (0.9).** It has only been tested in VirtualBox.
+**Status: early prototype (0.10).** It has only been tested in VirtualBox.
 
 *[Leggimi in italiano](README.it.md)*
 
@@ -16,6 +16,8 @@ A small operating system written from scratch, for learning and for fun.
 - Terminal, notes, paint, file manager and settings
 - Web browser with HTTPS, certificate checks and search (see the limits below)
 - Semi, a small language compiled to native x86-64 `.tig` programs, with keys, timing and its own screen ([reference](docs/SEMI.md))
+- Its own graphics engine: anti-aliased text, rounded windows with soft shadows, a dock and drawn icons, all in software
+- Code, an app from the Store that teaches programming: lessons in levels, a manual, an editor and automatic checks
 - Tiglio Store: 12 games and tools by TIGLIO to install and remove; system apps can be removed and installed again (the Store cannot)
 - `.tig` programs and user programs run in ring 3 with their own page tables; a faulty one is stopped and the system keeps running
 - Preemptive multitasking, up to 8 tasks
@@ -70,7 +72,7 @@ not done yet: it needs a public catalogue and signed downloads.
 
 ## Run it (Windows)
 
-Requirements: Visual Studio 2022 with C++ tools, Python 3, VirtualBox 7.
+Requirements: Visual Studio 2022 with C++ tools, Python 3 with Pillow, VirtualBox 7.
 
 ```powershell
 powershell -ExecutionPolicy Bypass -File .\run.ps1

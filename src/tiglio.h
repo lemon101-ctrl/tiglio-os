@@ -35,23 +35,51 @@ typedef struct {
 
 void kernel_main(BootInfo *bi);
 
-/* --- grafica --- */
+/* --- grafica (gfx.c) --- */
+typedef struct { u32 offset; u8 w, h; signed char x, y; u8 advance; } Glyph;
+typedef struct { const Glyph *glyphs; const u8 *pixels; int line; } Font;
+extern const Font fonts[];                  /* generati da tools/art2c.py */
+extern const u32 *const icon_art[3];
+extern const u8 *const glyph_art, *const cursor_art[4];
+enum { F_SMALL, F_BODY, F_BOLD, F_TITLE, F_HERO, F_MONO };
+enum { G_CLOSE, G_BACK, G_FORWARD, G_RELOAD, G_LOCK, G_PLUS, G_SEARCH, G_TRASH };
 void gfx_init(BootInfo *bi);
-void gfx_rect(int x, int y, int w, int h, u32 color);
-void gfx_char(int x, int y, char c, u32 color, int scale);
-void gfx_text(int x, int y, const char *s, u32 color, int scale);
 void gfx_flip(void);
+void gfx_clip(int x, int y, int w, int h);
+void gfx_clip_off(void);
+void gfx_rect(int x, int y, int w, int h, u32 color);
+void gfx_round(int x, int y, int w, int h, int r, u32 color, int alpha);
+void gfx_grad(int x, int y, int w, int h, int r, u32 top, u32 bottom);
+void gfx_shadow(int x, int y, int w, int h, int r, int spread, int strength);
+void gfx_icon(int id, int x, int y, int size);          /* 0 = 56, 1 = 44, 2 = 24 punti */
+void gfx_glyph(int id, int x, int y, u32 color);
+void gfx_pointer(int style, int x, int y);
+void gfx_wallpaper(int theme);
+int  ui_char(int x, int y, char c, u32 color, int font);
+int  ui_text(int x, int y, const char *s, u32 color, int font);
+void ui_center(int x, int y, int w, const char *s, u32 color, int font);
+void ui_fit(int x, int y, const char *s, u32 color, int font, int max);
+int  ui_width(const char *s, int font);
+int  ui_char_width(char c, int font);
+int  ui_height(int font);
+void ui_hits_reset(void);
+void ui_hits_owner(int owner);
+void ui_hit(int x, int y, int w, int h, int code);
+int  ui_hit_at(int owner, int x, int y);
+int  ui_hover(int x, int y, int w, int h);
+void ui_button(int x, int y, int w, int h, const char *label, int style, int code);
 extern int screen_w, screen_h;
 
 /* --- interrupt e input --- */
 enum { EV_NONE, EV_KEY, EV_F1, EV_F2, EV_F3, EV_F4, EV_F5, EV_F6, EV_TAB, EV_ESC,
        EV_COPY, EV_CUT, EV_PASTE,
-       EV_F7, EV_UP, EV_DOWN, EV_F8 };
+       EV_F7, EV_UP, EV_DOWN, EV_F8,
+       EV_F9, EV_LEFT, EV_RIGHT, EV_PGUP, EV_PGDN };
 typedef struct { int type; char ch; } KeyEvent;
 void interrupts_init(void);
 int  input_key(KeyEvent *out);
 extern volatile u64 ticks;              /* 100 al secondo */
-extern volatile int mouse_x, mouse_y, mouse_buttons;
+extern volatile int mouse_x, mouse_y, mouse_buttons, mouse_wheel;
 
 /* --- file system in RAM --- */
 #define FS_FILES 64
@@ -118,13 +146,25 @@ int  app_pixel(long long x, long long y);   /* colore 1-6, 0 fuori dallo schermo
 int  app_key(void);                         /* ultimo tasto premuto, 0 se nessuno */
 void app_show(void);                        /* mostra cio' che e' stato disegnato */
 
+/* --- app Codice (code.c) --- */
+typedef struct { int level; const char *title_it, *title_en, *text_it, *text_en, *code, *expect; } Lesson;
+extern const Lesson lessons[];
+extern const int lesson_count;
+void code_open(void);
+void code_key(int type, char c);
+void code_click(int code, int px, int py);
+void code_draw(int x, int y, const u8 *screen, const u32 *palette);
+void code_message(const char *text);        /* cio' che scrive il programma */
+void code_finished(void);
+int  lesson_run(const char *source);        /* 1 se compilato e avviato */
+void lesson_stop(void);
+int  lesson_running(void);
+
 /* --- Tiglio Store --- */
 typedef struct { const char *id, *name_it, *name_en, *desc_it, *desc_en, *source; } StoreApp;
 extern const StoreApp store_apps[];
 extern const int store_count;
 extern int layout_it;       /* 1 = tastiera italiana */
-
-void icon_draw(int id, int x, int y, int scale);   /* 12x12 punti */
 
 /* --- hardware PCI --- */
 #define MAX_PCI 32
@@ -164,14 +204,14 @@ void tls_flush(void);
 int  tls_error(void);
 
 /* --- browser --- */
-#define WEB_COLS 54
-#define WEB_ROWS 28
 void web_receive(u32 from, const u8 *segment, int len);
 void web_poll(void);
 void web_open(const char *text);
 void web_key(int type, char c);
-void web_draw(int x, int y);
-void web_click(int px, int py);
+void web_draw(int x, int y, int w, int h);      /* finestra intera */
+void web_click(int code, int mx);
+void web_scroll(int lines);
+int  web_loading(void);
 
 /* --- formato .tig --- */
 int  tig_build(const char *source, char *out);      /* lunghezza, 0 se errore */

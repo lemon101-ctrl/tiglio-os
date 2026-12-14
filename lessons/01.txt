@@ -1,0 +1,21 @@
+level: 1
+title: Il primo messaggio | Your first message
+expect: output hello
+== it
+Un programma e' una lista di ordini: uno per riga, eseguiti dall'alto in basso.
+
+print scrive un testo.
+
+ESERCIZIO
+Fai scrivere al programma la parola hello, poi premi F9.
+== en
+A program is a list of orders: one per line, run from top to bottom.
+
+print writes a text.
+
+EXERCISE
+Make the program write the word hello, then press F9.
+== code
+print ciao
+== solution
+print hello

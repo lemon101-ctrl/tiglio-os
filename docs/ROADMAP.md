@@ -14,7 +14,7 @@ credited, never presented as ours.
 | 4 | `.tig` format and Semi compiler | done |
 | 5 | TLS (done, with BearSSL) and signature checks for downloads | half done |
 | 6 | Tiglio Store: install, remove, reinstall | done for built-in apps; online catalogue to do |
-| 7 | Coding app with lessons and levels | to do |
+| 7 | Coding app with lessons and levels | done |
 | 8 | Real hardware: USB keyboard and mouse, AHCI/NVMe, installer | to do |
 
 ## Modern websites

@@ -1,0 +1,25 @@
+level: 3
+title: La diagonale | The diagonal
+expect: pixels 0 0 2 5 5 2 9 9 2
+== it
+Se cambi x e y dentro un repeat, il disegno si muove.
+
+ESERCIZIO
+Disegna una diagonale: punti in 0 0, 1 1, 2 2 ... fino a 9 9.
+== en
+If you change x and y inside a repeat, the drawing moves.
+
+EXERCISE
+Draw a diagonal: dots at 0 0, 1 1, 2 2 ... up to 9 9.
+== code
+x = 0
+repeat 10
+  point x 0
+  x = x + 1
+end
+== solution
+x = 0
+repeat 10
+  point x x
+  x = x + 1
+end

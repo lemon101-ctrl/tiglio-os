@@ -1,4 +1,4 @@
-# Compila Tiglio OS con gli strumenti MSVC (Visual Studio 2022) e crea build\tiglio.img
+﻿# Compila Tiglio OS con gli strumenti MSVC (Visual Studio 2022) e crea build\tiglio.img
 $ErrorActionPreference = 'Stop'
 $root = $PSScriptRoot
 $out = Join-Path $root 'build'
@@ -15,7 +15,7 @@ if ($LASTEXITCODE) { throw 'Errore in user.asm' }
 if ($LASTEXITCODE) { throw 'Errore in isr.asm' }
 
 $objs = @("$out\isr.obj", "$out\user.obj")
-foreach ($name in 'boot', 'hw', 'gfx', 'lib', 'disk', 'mem', 'paging', 'task', 'icons', 'pci', 'net', 'web', 'tig', 'kernel') {
+foreach ($name in 'boot', 'hw', 'gfx', 'lib', 'disk', 'mem', 'paging', 'task', 'pci', 'net', 'web', 'tig', 'code', 'kernel') {
     & $cl /nologo /c /O2 /GS- /Gs1000000 /Zl /W3 "/Fo$out\$name.obj" "$root\src\$name.c"
     if ($LASTEXITCODE) { throw "Errore in $name.c" }
     $objs += "$out\$name.obj"
@@ -47,12 +47,26 @@ foreach ($file in "$root\src\tls.c", "$out\trust_anchors.c") {
 }
 $objs += "$out\bearssl.lib"
 
+# font, icone e puntatori
+python "$root\tools\art2c.py" "$root\third_party\fonts" "$out\art.c"
+if ($LASTEXITCODE) { throw 'Errore nella grafica (serve Pillow)' }
+& $cl /nologo /c /O2 /GS- /Zl /W3 "/I$root\src" "/Fo$out\art.obj" "$out\art.c"
+if ($LASTEXITCODE) { throw 'Errore in art.c' }
+$objs += "$out\art.obj"
+
 # catalogo dello store
 python -I "$root\tools\apps2c.py" "$root\apps" "$out\catalog.c"
 if ($LASTEXITCODE) { throw 'Errore nel catalogo' }
 & $cl /nologo /c /O2 /GS- /Zl /W3 "/I$root\src" "/Fo$out\catalog.obj" "$out\catalog.c"
 if ($LASTEXITCODE) { throw 'Errore in catalog.c' }
 $objs += "$out\catalog.obj"
+
+# lezioni dell'app Codice (le soluzioni vengono controllate)
+python -I "$root\tools\lessons2c.py" "$root\lessons" "$out\lessons.c"
+if ($LASTEXITCODE) { throw 'Errore nelle lezioni' }
+& $cl /nologo /c /O2 /GS- /Zl /W3 "/I$root\src" "/Fo$out\lessons.obj" "$out\lessons.c"
+if ($LASTEXITCODE) { throw 'Errore in lessons.c' }
+$objs += "$out\lessons.obj"
 
 & "$bin\link.exe" /nologo /SUBSYSTEM:EFI_APPLICATION /ENTRY:efi_main /NODEFAULTLIB "/OUT:$out\BOOTX64.EFI" $objs
 if ($LASTEXITCODE) { throw 'Errore nel link' }

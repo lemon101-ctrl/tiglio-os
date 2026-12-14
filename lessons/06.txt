@@ -1,0 +1,27 @@
+level: 2
+title: Numeri sullo schermo | Numbers on screen
+expect: uses number
+== it
+number scrive un numero sul disegno:
+
+  number x y valore
+
+Il valore puo' essere una variabile.
+
+ESERCIZIO
+Metti 100 in s e scrivilo sullo schermo in 40 25.
+== en
+number writes a number on the picture:
+
+  number x y value
+
+The value may be a variable.
+
+EXERCISE
+Put 100 in s and write it on the screen at 40 25.
+== code
+s = 1
+number 0 0 s
+== solution
+s = 100
+number 40 25 s

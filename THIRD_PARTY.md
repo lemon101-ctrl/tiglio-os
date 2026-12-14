@@ -11,3 +11,11 @@ BearSSL's `src` and `inc` folders are unmodified. `third_party/bearssl/compat` i
 
 Certificates expire and get revoked: replace `cacert.pem` with a fresh copy from time to
 time. Tiglio does not check revocation.
+
+## Fonts (third_party/fonts)
+
+- Noto Sans (Regular, Bold), Copyright 2022 The Noto Project Authors, SIL Open Font License 1.1 ([OFL.txt](third_party/fonts/OFL.txt))
+- DejaVu Sans Mono, Bitstream Vera license; DejaVu changes are public domain ([LICENSE-DejaVu.txt](third_party/fonts/LICENSE-DejaVu.txt))
+
+`tools/art2c.py` turns them into the bitmaps built into the system. The icons and the
+pointer are drawn by that script and are part of Tiglio OS (MIT).

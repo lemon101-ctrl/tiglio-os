@@ -1,0 +1,476 @@
+/* Desktop, finestre, Store e primo avvio: disegno e mouse.
+   Incluso da kernel.c. SPDX-License-Identifier: MIT */
+
+#define INK    0x1b1f24
+#define MUTED  0x6b7280
+#define SOFT   0xf3f4f6
+#define RULE   0xe5e7eb
+#define ACCENT 0x178a5e
+#define TOPBAR 30
+#define DESK   100              /* "proprietario" di desktop e dock */
+
+enum { HIT_CLOSE = 1, HIT_APP = 100, HIT_DESK = 200, HIT_GET = 300, HIT_OPEN = 340,
+       HIT_REMOVE = 380, HIT_CARD = 420, HIT_CAT = 460, HIT_FILE = 500, HIT_FBTN = 600,
+       HIT_SET = 700, HIT_BRUSH = 750, HIT_CHOICE = 800, HIT_NEXT = 850 };
+
+static int store_cat, store_scroll, store_follow = 1;
+
+/* ---------- Store ---------- */
+
+/* 0 gioco, 1 strumento */
+static int app_kind(int row)
+{
+    const char *id;
+    if (row < SYSTEM_APPS) return 1;
+    id = store_apps[row - SYSTEM_APPS].id;
+    return str_eq(id, "counter") || str_eq(id, "dice") || str_eq(id, "sketch") || str_eq(id, "stopwatch");
+}
+
+static int in_category(int row)
+{
+    if (store_cat == 3) return row < SYSTEM_APPS && row != CODE;            /* di sistema */
+    if (row < SYSTEM_APPS && row != CODE) return 0;
+    return store_cat == 0 || app_kind(row) == store_cat - 1;
+}
+
+static int store_list(int *rows)
+{
+    int i, n = 0;
+    if (in_category(CODE)) rows[n++] = CODE;
+    for (i = 0; i < store_rows(); i++)
+        if (i != CODE && in_category(i)) rows[n++] = i;
+    return n;
+}
+
+static void store_action(char action)
+{
+    int rows[64], n = store_list(rows), i;
+    for (i = 0; i < n && rows[i] != store_row; i++) ;
+    if (i == n) { i = 0; store_row = rows[0]; }
+    store_follow = 1;
+    if (action == 'a' || action == 'd') {
+        store_cat = (store_cat + (action == 'd' ? 1 : 3)) % 4;
+        store_scroll = 0;
+        store_list(rows);
+        store_row = rows[0];
+    } else if (action == 'w' && i > 0) store_row = rows[i - 1];
+    else if (action == 's' && i < n - 1) store_row = rows[i + 1];
+    else if (action == 'i') toggle_install(store_row);
+    else if (action == '\n') open_app(store_row);
+}
+
+static int row_icon(int row) { return row < SYSTEM_APPS ? row : STORE + 1 + row - SYSTEM_APPS; }
+
+static const char *row_name(int row)
+{
+    if (row < SYSTEM_APPS) return app_name(row);
+    return T(store_apps[row - SYSTEM_APPS].name_it, store_apps[row - SYSTEM_APPS].name_en);
+}
+
+static const char *row_text(int row)
+{
+    static const char *const it[8] = {"Comandi e programmi", "Scrivi i tuoi appunti", "Disegna a mano libera",
+        "Cos'\xe8 questo sistema", "I tuoi file", "Lingua, sfondo, puntatore", "Schede e ricerca", "Impara a programmare"};
+    static const char *const en[8] = {"Commands and programs", "Write your notes", "Free-hand drawing",
+        "About this system", "Your files", "Language, wallpaper, pointer", "Tabs and search", "Learn to program"};
+    if (row < SYSTEM_APPS) return T(it[row], en[row]);
+    return T(store_apps[row - SYSTEM_APPS].desc_it, store_apps[row - SYSTEM_APPS].desc_en);
+}
+
+static void draw_store(Window *w, int x, int y)
+{
+    static const char *const cat_it[4] = {"Scopri", "Giochi", "Strumenti", "Sistema"};
+    static const char *const cat_en[4] = {"Discover", "Games", "Tools", "System"};
+    int rows[64], n = store_list(rows), i, height = w->h - HEAD, top, content, at = 0;
+
+    gfx_rect(x, y, 170, height - 12, SOFT);
+    gfx_round(x, y + height - 2 * RADIUS, 170, 2 * RADIUS, RADIUS, SOFT, 255);
+    gfx_rect(x + RADIUS, y + height - 2 * RADIUS, 170 - RADIUS, 2 * RADIUS, SOFT);
+    ui_text(x + 20, y + 16, "Tiglio Store", INK, F_BOLD);
+    for (i = 0; i < 4; i++) {
+        int by = y + 52 + i * 40, on = i == store_cat;
+        if (on || ui_hover(x + 10, by, 150, 34)) gfx_round(x + 10, by, 150, 34, 10, on ? 0xd9f2e6 : RULE, 255);
+        ui_text(x + 24, by + 7, T(cat_it[i], cat_en[i]), on ? 0x0f6b47 : INK, on ? F_BOLD : F_BODY);
+        ui_hit(x + 10, by, 150, 34, HIT_CAT + i);
+    }
+    ui_text(x + 20, y + height - 58, "W S  A D", MUTED, F_SMALL);
+    ui_text(x + 20, y + height - 40, T("I installa, Invio apre", "I install, Enter opens"), MUTED, F_SMALL);
+
+    x += 186;
+    top = y + 8;
+    content = (store_cat == 0 ? 172 : 44) + (n + 1) / 2 * 92;
+    for (i = 0; i < n; i++) if (rows[i] == store_row) at = i;
+    if (store_follow) {                             /* la scelta resta visibile */
+        int cy = (store_cat == 0 ? 172 : 44) + at / 2 * 92;
+        if (at < 2) store_scroll = 0;
+        else if (cy - store_scroll < 0) store_scroll = cy;
+        else if (cy + 92 - store_scroll > height - 12) store_scroll = cy + 92 - (height - 12);
+        store_follow = 0;
+    }
+    if (store_scroll > content - (height - 12)) store_scroll = content - (height - 12);
+    if (store_scroll < 0) store_scroll = 0;
+
+    gfx_clip(x - 8, y + 4, w->w - 186, height - 12);
+    top -= store_scroll;
+    if (store_cat == 0) {                           /* in evidenza */
+        int bw = w->w - 204;
+        gfx_grad(x, top, bw, 118, 16, 0x6d28d9, 0x1e1b4b);
+        gfx_round(x + bw - 190, top - 60, 190, 190, 95, 0xffffff, 18);
+        gfx_icon(CODE, x + 24, top + 31, 0);
+        ui_text(x + 100, top + 20, T("IN EVIDENZA", "FEATURED"), 0xc4b5fd, F_SMALL);
+        ui_text(x + 100, top + 40, T("Codice", "Code"), 0xffffff, F_TITLE);
+        ui_text(x + 100, top + 74, T("Impara a programmare, un livello alla volta.", "Learn to program, one level at a time."), 0xe9e5ff, F_BODY);
+        ui_button(x + bw - 130, top + 42, 106, 34, installed(CODE) ? T("Apri", "Open") : T("Ottieni", "Get"), 1,
+                  (installed(CODE) ? HIT_OPEN : HIT_GET) + CODE);
+        top += 128;
+    }
+    ui_text(x, top + 6, T(cat_it[store_cat], cat_en[store_cat]), INK, F_TITLE);
+    top += 44;
+    for (i = 0; i < n; i++) {
+        int row = rows[i], cw = (w->w - 204 - 12) / 2;
+        int cx = x + (i % 2) * (cw + 12), cy = top + i / 2 * 92, on = installed(row);
+        gfx_round(cx, cy, cw, 82, 14, row == store_row ? 0x2bb583 : RULE, 255);
+        gfx_round(cx + 2, cy + 2, cw - 4, 78, 12, ui_hover(cx, cy, cw, 82) ? 0xf7faf9 : 0xffffff, 255);
+        ui_hit(cx, cy, cw, 82, HIT_CARD + row);
+        gfx_icon(row_icon(row), cx + 14, cy + 13, 0);
+        ui_fit(cx + 84, cy + 8, row_name(row), INK, F_BOLD, cw - 96);
+        ui_fit(cx + 84, cy + 28, row_text(row), MUTED, F_SMALL, cw - 96);
+        ui_button(cx + 84, cy + 49, 90, 26, on ? T("Apri", "Open") : T("Ottieni", "Get"), on ? 1 : 0,
+                  (on ? HIT_OPEN : HIT_GET) + row);
+        if (on) {
+            int tx = cx + cw - 38, ty = cy + 49;
+            if (ui_hover(tx, ty, 26, 26)) gfx_round(tx, ty, 26, 26, 13, 0xfdecec, 255);
+            gfx_glyph(G_TRASH, tx + 5, ty + 5, ui_hover(tx, ty, 26, 26) ? 0xc53030 : 0x9ca3af);
+            ui_hit(tx, ty, 26, 26, HIT_REMOVE + row);
+        }
+    }
+    gfx_clip_off();
+}
+
+/* ---------- finestre ---------- */
+
+static void draw_header(int id, Window *w, int active)
+{
+    int dark = id == TERM, cx = w->x + w->w - 34;
+    u32 face = dark ? 0x1c2128 : id == WEB ? 0xe8eaed : 0xfbfbfc;
+
+    gfx_round(w->x, w->y, w->w, 2 * RADIUS + 4, RADIUS, face, 255);
+    gfx_rect(w->x, w->y + RADIUS + 4, w->w, HEAD - RADIUS - 4, face);
+    if (id != WEB) {
+        const char *title = id == NOTES ? editing : app_name(id);
+        u32 ink = active ? (dark ? 0xe6e8eb : INK) : 0x9ca3af;
+        ui_center(w->x, w->y + 10, w->w, title, ink, F_BOLD);
+        if (id < SCREEN) gfx_icon(id, w->x + 12, w->y + 8, 2);
+    }
+    if (ui_hover(cx, w->y + 7, 26, 26)) {
+        gfx_round(cx, w->y + 7, 26, 26, 13, 0xe5484d, 255);
+        gfx_glyph(G_CLOSE, cx + 5, w->y + 12, 0xffffff);
+    } else {
+        gfx_round(cx, w->y + 7, 26, 26, 13, dark ? 0x2d333b : 0xe4e6e9, 255);
+        gfx_glyph(G_CLOSE, cx + 5, w->y + 12, dark ? 0xc9d1d9 : 0x4b5563);
+    }
+    ui_hit(cx, w->y + 7, 26, 26, HIT_CLOSE);
+}
+
+static void draw_window(int id, int active)
+{
+    Window *w = &win[id];
+    int i, j, x = w->x, y = w->y;
+    u32 body = id == TERM ? 0x12151a : 0xffffff;
+
+    ui_hits_owner(id);
+    gfx_shadow(x, y + 8, w->w, w->h - 4, RADIUS, active ? 30 : 18, active ? 120 : 80);
+    gfx_round(x - 1, y - 1, w->w + 2, w->h + 2, RADIUS + 1, 0x000000, 50);
+    gfx_round(x, y, w->w, w->h, RADIUS, body, 255);
+    draw_header(id, w, active);
+    y += HEAD;
+
+    if (id == TERM) {
+        for (i = 0; i < rows_used; i++) ui_text(x + 14, y + 10 + i * 19, screen[i], 0xd5dce6, F_MONO);
+        ui_text(x + 14, y + 10 + rows_used * 19, "\xbb", 0x4ade80, F_MONO);
+        ui_text(x + 32, y + 10 + rows_used * 19, line, 0xffffff, F_MONO);
+        if (active && (ticks / 50) % 2 == 0)
+            gfx_rect(x + 32 + ui_width(line, F_MONO), y + 11 + rows_used * 19, 8, 16, 0x4ade80);
+    } else if (id == NOTES) {
+        File *f = fs_find(editing);
+        int cx = 0, cy = 0, first, total = 0, cw = ui_char_width('m', F_MONO);
+        for (i = 0; f && i < f->len; i++) {          /* conta le righe a schermo */
+            if (f->data[i] == '\n') { cx = 0; total++; continue; }
+            if (cx == 56) { cx = 0; total++; }
+            cx++;
+        }
+        first = total > 15 ? total - 15 : 0;         /* si vede sempre il fondo */
+        cx = 0;
+        for (i = 0; f && i < f->len; i++) {
+            if (f->data[i] == '\n') { cx = 0; cy++; continue; }
+            if (cx == 56) { cx = 0; cy++; }
+            if (cy >= first) ui_char(x + 22 + cx * cw, y + 14 + (cy - first) * 21, f->data[i], INK, F_MONO);
+            cx++;
+        }
+        if (active) gfx_rect(x + 22 + cx * cw, y + 14 + (cy - first) * 21, 2, 18, ACCENT);
+    } else if (id == PAINT) {
+        gfx_round(x + 11, y + 7, CW * CELL + 2, CH * CELL + 2, 4, RULE, 255);
+        gfx_rect(x + 12, y + 8, CW * CELL, CH * CELL, palette[0]);
+        for (j = 0; j < CH; j++)
+            for (i = 0; i < CW; i++)
+                if (canvas[j][i]) gfx_rect(x + 12 + i * CELL, y + 8 + j * CELL, CELL, CELL, palette[canvas[j][i]]);
+        for (i = 0; i < 6; i++) {
+            int bx = x + 16 + i * 40, by = y + CH * CELL + 18;
+            if (i == brush) gfx_round(bx - 4, by - 4, 36, 36, 18, ACCENT, 255);
+            gfx_round(bx - 1, by - 1, 30, 30, 15, 0xc9cdd3, 255);
+            gfx_round(bx, by, 28, 28, 14, palette[i], 255);
+            ui_hit(bx - 4, by - 4, 36, 36, HIT_BRUSH + i);
+        }
+        ui_text(x + 270, y + CH * CELL + 22, T("1-6 colore, C pulisce", "1-6 color, C clears"), MUTED, F_BODY);
+    } else if (id == FILES) {
+        File *f;
+        ui_text(x + 20, y + 8, T("Nome", "Name"), MUTED, F_SMALL);
+        ui_text(x + 420, y + 8, T("Dimensione", "Size"), MUTED, F_SMALL);
+        gfx_rect(x + 12, y + 30, w->w - 24, 1, RULE);
+        for (i = 0; i < 16 && (f = nth_file(first_row() + i)) != 0; i++) {
+            char num[32];
+            int ry = y + 34 + i * 24;
+            if (first_row() + i == selected) gfx_round(x + 10, ry, w->w - 20, 24, 8, 0xd9f2e6, 255);
+            else if (ui_hover(x + 10, ry, w->w - 20, 24)) gfx_round(x + 10, ry, w->w - 20, 24, 8, SOFT, 255);
+            gfx_icon(ends_with(f->name, ".tig") ? STORE : ends_with(f->name, ".semi") ? CODE : NOTES, x + 18, ry, 2);
+            ui_text(x + 52, ry + 2, f->name, INK, F_BODY);
+            str_num(num, f->len, 1);
+            str_copy(num + str_len(num), " byte", 6);
+            ui_text(x + 420, ry + 2, num, MUTED, F_BODY);
+            ui_hit(x + 10, ry, w->w - 20, 24, HIT_FILE + first_row() + i);
+        }
+        if (confirm_delete >= 0)
+            ui_text(x + 20, w->y + w->h - 76, T("Premi ancora Elimina per confermare", "Press Delete again to confirm"), 0xc53030, F_BOLD);
+        for (i = 0; i < 5; i++)
+            ui_button(x + 16 + i * 110, w->y + w->h - 48, 100, 32, file_button(i), i == 0 ? 0 : i == 4 ? 2 : 1, HIT_FBTN + i);
+    } else if (id == SCREEN) {
+        for (j = 0; j < CH; j++)
+            for (i = 0; i < CW; i++)
+                gfx_rect(x + 8 + i * CELL, y + j * CELL, CELL, CELL, palette[prog_front[j][i]]);
+    } else if (id == CODE) {
+        code_draw(x, y, &prog_front[0][0], palette);
+    } else if (id == STORE) {
+        draw_store(w, x, y);
+    } else if (id == WEB) {
+        web_draw(x, w->y, w->w, w->h);
+    } else if (id == SETTINGS) {
+        static const char *const pointer_it[4] = {"Bianco", "Nero", "Giallo", "Grande"};
+        static const char *const pointer_en[4] = {"White", "Black", "Yellow", "Large"};
+        static const char *const paper_it[4] = {"Bosco", "Oceano", "Tramonto", "Grafite"};
+        static const char *const paper_en[4] = {"Forest", "Ocean", "Sunset", "Graphite"};
+        char out[COLS + 1];
+        const char *label[4], *value[4];
+        label[0] = T("Lingua", "Language");     value[0] = T("Italiano", "English");
+        label[1] = T("Tastiera", "Keyboard");   value[1] = layout_it ? T("Italiana", "Italian") : T("Americana", "US");
+        label[2] = T("Puntatore", "Pointer");   value[2] = T(pointer_it[cursor_style], pointer_en[cursor_style]);
+        label[3] = T("Sfondo", "Wallpaper");    value[3] = T(paper_it[wallpaper], paper_en[wallpaper]);
+        gfx_round(x + 16, y + 10, w->w - 32, 4 * 48 + 8, 14, SOFT, 255);
+        for (i = 0; i < 4; i++) {
+            int ry = y + 14 + i * 48;
+            if (ui_hover(x + 20, ry, w->w - 40, 46)) gfx_round(x + 20, ry, w->w - 40, 46, 10, RULE, 255);
+            ui_text(x + 34, ry + 12, label[i], INK, F_BODY);
+            ui_text(x + w->w - 66 - ui_width(value[i], F_BOLD), ry + 12, value[i], ACCENT, F_BOLD);
+            gfx_glyph(G_FORWARD, x + w->w - 52, ry + 15, 0x9ca3af);
+            ui_hit(x + 20, ry, w->w - 40, 46, HIT_SET + i);
+        }
+        ui_text(x + 20, y + 222, T("Rete e dispositivi", "Network and devices"), INK, F_BOLD);
+        cable_text(out);     ui_text(x + 20, y + 248, out, MUTED, F_BODY);
+        wifi_text(out);      ui_text(x + 20, y + 270, out, MUTED, F_BODY);
+        bluetooth_text(out); ui_text(x + 20, y + 292, out, MUTED, F_BODY);
+        ui_text(x + 20, y + 314, disk_state == DISK_OK ? T("Disco dati pronto", "Data disk ready")
+                                                       : T("Nessun disco: solo RAM", "No disk: RAM only"), MUTED, F_BODY);
+    } else {
+        gfx_icon(STORE, x + 24, y + 20, 0);
+        ui_text(x + 96, y + 18, "Tiglio OS", INK, F_HERO);
+        ui_text(x + 98, y + 64, T("Versione 0.10", "Version 0.10"), MUTED, F_BODY);
+        ui_text(x + 24, y + 102, T("Un sistema operativo scritto da zero.", "An operating system written from scratch."), INK, F_BODY);
+        ui_text(x + 24, y + 126, T("Open source, licenza MIT.", "Open source, MIT license."), INK, F_BODY);
+        ui_text(x + 24, y + 150, T("Nessun account, nessuna raccolta di dati.", "No accounts, no data collection."), INK, F_BODY);
+    }
+}
+
+/* ---------- desktop, barra e dock ---------- */
+
+static void draw_desktop(void)
+{
+    int n, item;
+    ui_hits_owner(DESK);
+    for (n = 0; (item = desktop_item(n)) != -1; n++) {
+        int cx = 18 + n / 7 * 96, cy = TOPBAR + 14 + n % 7 * 94;
+        int id = item == -2 ? STORE : item;
+        const char *name = item == -2 ? "Store" : row_name(item);
+        if (ui_hover(cx, cy, 88, 86)) gfx_round(cx, cy, 88, 86, 14, 0xffffff, 38);
+        gfx_shadow(cx + 18, cy + 8, 52, 52, 14, 10, 70);
+        gfx_icon(item == -2 ? id : row_icon(item), cx + 16, cy + 4, 0);
+        ui_center(cx + 1, cy + 63, 88, name, 0x000000, F_SMALL);
+        ui_center(cx, cy + 62, 88, name, 0xffffff, F_SMALL);
+        ui_hit(cx, cy, 88, 86, HIT_DESK + n);
+    }
+}
+
+static void draw_bars(void)
+{
+    char t[8];
+    int i, count = 0, x, y = screen_h - 70, width, top = order[APPS - 1];
+
+    ui_hits_owner(DESK);
+    gfx_round(0, 0, screen_w, TOPBAR, 0, 0x05080c, 130);
+    gfx_icon(STORE, 12, 3, 2);
+    x = 44 + ui_text(44, 5, "Tiglio", 0xffffff, F_BOLD);
+    if (win[top].open) ui_text(x + 18, 5, app_name(top), 0xdbe4ee, F_BODY);
+    clock_text(t);
+    ui_text(screen_w - 16 - ui_width(t, F_BOLD), 5, t, 0xffffff, F_BOLD);
+    x = screen_w - 80;
+    gfx_round(x, 11, 8, 8, 4, net_ip() ? 0x4ade80 : 0x9ca3af, 255);
+    x -= 8 + ui_width(net_ip() ? T("Online", "Online") : T("Senza rete", "Offline"), F_SMALL);
+    ui_text(x, 6, net_ip() ? "Online" : T("Senza rete", "Offline"), 0xdbe4ee, F_SMALL);
+
+    for (i = 0; i < ICONS; i++) if (!(removed & (1 << i))) count++;
+    width = count * 56 + 12;
+    x = (screen_w - width) / 2;
+    gfx_round(x - 1, y - 1, width + 2, 64, 21, 0x000000, 45);
+    gfx_round(x, y, width, 62, 20, 0xffffff, 60);
+    x += 12;
+    for (i = 0; i < ICONS; i++)
+        if (!(removed & (1 << i))) {
+            int hover = ui_hover(x - 6, y, 56, 62);
+            gfx_icon(i, x, hover ? y + 4 : y + 8, 1);
+            if (win[i].open) gfx_round(x + 19, y + 55, 6, 4, 2, 0xffffff, 255);
+            if (hover) {
+                const char *name = app_name(i);
+                int w = ui_width(name, F_SMALL) + 20;
+                gfx_round(x + 22 - w / 2, y - 34, w, 26, 9, 0x111318, 225);
+                ui_text(x + 32 - w / 2, y - 30, name, 0xffffff, F_SMALL);
+            }
+            ui_hit(x - 6, y, 56, 62, HIT_APP + i);
+            x += 56;
+        }
+}
+
+/* ---------- primo avvio ---------- */
+
+static void draw_setup(void)
+{
+    static const char *const hint_it[4] = {"", "", "", ""};
+    int i, x = screen_w / 2 - 260, n = setup_choices();
+    const char *title = setup_step == 1 ? "Choose your language \xb7 Scegli la lingua" :
+                        setup_step == 2 ? T("La tua tastiera", "Your keyboard") :
+                        setup_step == 3 ? T("Il puntatore", "Your pointer") : T("Lo sfondo", "Your wallpaper");
+    (void)hint_it;
+    ui_hits_owner(DESK);
+    gfx_shadow(x, 114, 520, 580, 26, 40, 130);
+    gfx_round(x, 100, 520, 580, 26, 0xffffff, 255);
+    gfx_icon(STORE, screen_w / 2 - 28, 128, 0);
+    ui_center(x, 194, 520, T("Benvenuto in Tiglio OS", "Welcome to Tiglio OS"), INK, F_HERO);
+    ui_center(x, 250, 520, title, MUTED, F_BODY);
+    for (i = 0; i < n; i++) {
+        int by = 290 + i * 64, on = i == setup_current();
+        gfx_round(x + 40, by, 440, 54, 16, on ? ACCENT : ui_hover(x + 40, by, 440, 54) ? 0xc9d1cd : RULE, 255);
+        gfx_round(x + 42, by + 2, 436, 50, 14, on ? 0xeaf7f1 : 0xffffff, 255);
+        ui_text(x + 62, by + 16, setup_label(i), INK, on ? F_BOLD : F_BODY);
+        gfx_round(x + 440, by + 17, 20, 20, 10, on ? ACCENT : RULE, 255);
+        if (on) gfx_round(x + 446, by + 23, 8, 8, 4, 0xffffff, 255);
+        ui_hit(x + 40, by, 440, 54, HIT_CHOICE + i);
+    }
+    for (i = 0; i < 4; i++)
+        gfx_round(screen_w / 2 - 34 + i * 20, 566, 8, 8, 4, i + 1 == setup_step ? ACCENT : 0xd1d5db, 255);
+    ui_button(screen_w / 2 - 110, 592, 220, 46, setup_step == 4 ? T("Inizia", "Start") : T("Continua", "Continue"), 0, HIT_NEXT);
+    ui_center(x, 648, 520, T("Numeri o mouse per scegliere, Invio per continuare",
+                             "Numbers or mouse to choose, Enter to continue"), MUTED, F_SMALL);
+}
+
+static void draw(void)
+{
+    int i;
+    ui_hits_reset();
+    gfx_clip_off();
+    gfx_wallpaper(wallpaper);
+    if (setup_step) draw_setup();
+    else {
+        draw_desktop();
+        for (i = 0; i < APPS; i++)
+            if (win[order[i]].open) draw_window(order[i], i == APPS - 1);
+        draw_bars();
+    }
+    gfx_pointer(cursor_style, mouse_x, mouse_y);
+    gfx_flip();
+}
+
+/* ---------- mouse ---------- */
+
+static void window_click(int id, int code)
+{
+    Window *w = &win[id];
+    if (code == HIT_CLOSE) {
+        if (id == SCREEN) stop_program();
+        if (id == CODE) lesson_stop();
+        close_window(id);
+    } else if (id == FILES) {
+        if (code >= HIT_FBTN) files_action(file_keys[code - HIT_FBTN]);
+        else if (code >= HIT_FILE) { selected = code - HIT_FILE; confirm_delete = -1; }
+    } else if (id == SETTINGS) {
+        if (code >= HIT_SET) settings_action("ltps"[code - HIT_SET]);
+    } else if (id == PAINT) {
+        if (code >= HIT_BRUSH) brush = code - HIT_BRUSH;
+    } else if (id == CODE) {
+        code_click(code, mouse_x - w->x, mouse_y - w->y - HEAD);
+    } else if (id == WEB) {
+        web_click(code, mouse_x);
+    } else if (id == STORE) {
+        if (code >= HIT_CAT) { store_cat = code - HIT_CAT; store_scroll = 0; store_follow = 0; }
+        else if (code >= HIT_CARD) store_row = code - HIT_CARD;
+        else if (code >= HIT_REMOVE) { store_row = code - HIT_REMOVE; toggle_install(store_row); }
+        else if (code >= HIT_OPEN) { store_row = code - HIT_OPEN; open_app(store_row); }
+        else if (code >= HIT_GET) { store_row = code - HIT_GET; toggle_install(store_row); }
+    }
+}
+
+static void mouse_update(void)
+{
+    static int was_down, drag = -1, dx, dy;
+    int down = mouse_buttons & 1, i, code, turn = mouse_wheel;
+
+    mouse_wheel = 0;
+    if (turn && !setup_step) {
+        int top = order[APPS - 1];
+        if (win[top].open && top == STORE) store_scroll += turn * 60;
+        else if (win[top].open && top == WEB) web_scroll(turn * 3);
+    }
+    if (down && !was_down) {
+        if (setup_step) {
+            code = ui_hit_at(DESK, mouse_x, mouse_y);
+            if (code == HIT_NEXT) setup_next();
+            else if (code >= HIT_CHOICE) setup_choose(code - HIT_CHOICE);
+        } else if (mouse_y >= screen_h - 70 && (code = ui_hit_at(DESK, mouse_x, mouse_y)) >= HIT_APP && code < HIT_DESK) {
+            bring_front(code - HIT_APP);
+        } else {
+            int hit = 0;
+            for (i = APPS - 1; i >= 0; i--) {
+                Window *w = &win[order[i]];
+                int id = order[i];
+                if (!w->open || !inside(w->x, w->y, w->w, w->h)) continue;
+                hit = 1;
+                bring_front(id);
+                code = ui_hit_at(id, mouse_x, mouse_y);
+                if (code) window_click(id, code);
+                else if (mouse_y < w->y + HEAD) { drag = id; dx = mouse_x - w->x; dy = mouse_y - w->y; }
+                break;
+            }
+            if (!hit && (code = ui_hit_at(DESK, mouse_x, mouse_y)) >= HIT_DESK) {
+                int item = desktop_item(code - HIT_DESK);
+                if (item == -2) bring_front(STORE);
+                else if (item >= 0) open_app(item);
+            }
+        }
+    }
+    if (!down) drag = -1;
+    if (drag >= 0) {
+        win[drag].x = mouse_x - dx;
+        win[drag].y = mouse_y - dy;
+        if (win[drag].y < TOPBAR) win[drag].y = TOPBAR;
+    } else if (down && order[APPS - 1] == PAINT && win[PAINT].open) {
+        int x = mouse_x - win[PAINT].x - 12, y = mouse_y - win[PAINT].y - HEAD - 8;
+        if (x >= 0 && y >= 0 && x < CW * CELL && y < CH * CELL) canvas[y / CELL][x / CELL] = (u8)brush;
+    }
+    was_down = down;
+}

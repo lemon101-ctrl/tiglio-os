@@ -379,7 +379,7 @@ void net_ping(const char *target)
 {
     u32 ip;
     if (!regs) { app_print(T("Nessuna scheda di rete supportata", "No supported network card")); return; }
-    if (dhcp_state != 2) { app_print(T("La rete non e' ancora pronta", "The network is not ready yet")); return; }
+    if (dhcp_state != 2) { app_print(T("La rete non \350 ancora pronta", "The network is not ready yet")); return; }
     if (!*target || str_len(target) > 60) { app_print(T("Uso: ping INDIRIZZO oppure ping nome.com", "Usage: ping ADDRESS or ping name.com")); return; }
     job.seq++;
     job.web = 0;

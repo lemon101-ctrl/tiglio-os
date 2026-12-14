@@ -280,12 +280,12 @@ int tig_run(const char *name, const char *data, int len)
     u32 n = 0;
     int i;
     if (len < 9 || data[0] != 'T' || data[1] != 'I' || data[2] != 'G' || data[3] != '1') {
-        app_print(T("Non e' un programma .tig", "Not a .tig program"));
+        app_print(T("Non \350 un programma .tig", "Not a .tig program"));
         return -1;
     }
     for (i = 0; i < 4; i++) n |= (u32)(u8)data[4 + i] << (i * 8);
     if (!n || n > (u32)len - 8) { app_print(T("File .tig rovinato", "Damaged .tig file")); return -1; }
     i = task_exec(name, (const u8 *)data + 8, n);
-    if (i < 0) app_print(T("Troppe attivita' o memoria esaurita", "Too many tasks or out of memory"));
+    if (i < 0) app_print(T("Troppe attivit\340 o memoria esaurita", "Too many tasks or out of memory"));
     return i;
 }

@@ -1,35 +1,37 @@
 /* Desktop, finestre e applicazioni. SPDX-License-Identifier: MIT */
 #include "tiglio.h"
 
-#define APPS 9
-#define ICONS 8           /* le app con un'icona: tutte tranne lo schermo dei programmi */
-#define BAR  36
-#define HEAD 28
+#define APPS 10
+#define ICONS 9           /* le app con un'icona: tutte tranne lo schermo dei programmi */
+#define HEAD 40
+#define RADIUS 14
 #define COLS 60
 #define ROWS 24
 #define CW   96
 #define CH   60
 #define CELL 6
 
-enum { TERM, NOTES, PAINT, ABOUT, FILES, SETTINGS, WEB, STORE, SCREEN };
+enum { TERM, NOTES, PAINT, ABOUT, FILES, SETTINGS, WEB, CODE, STORE, SCREEN };
 
 typedef struct { const char *title; int x, y, w, h, open; } Window;
 static Window win[APPS] = {
-    {"Terminale", 140, 40, 6 * 2 * COLS / 1 + 20, ROWS * 18 + HEAD + 16, 1},
-    {"Note",      180, 120, 500, 340, 0},
-    {"Disegno",   672, 190,CW * CELL + 16, CH * CELL + HEAD + 44, 0},
-    {"Info",      260, 180, 470, 220, 0},
-    {"File",      300, 100, 520, 420, 0},
-    {"Impostazioni", 360, 120, 560, 370, 0},
-    {"Web",       220, 50, WEB_COLS * 12 + 24, WEB_ROWS * 18 + HEAD + 80, 0},
-    {"Store",     250, 60, 640, 560, 0},
-    {"Programma", 340, 190, CW * CELL + 16, CH * CELL + HEAD + 12, 0}
+    {"Terminale", 340, 70, 9 * COLS + 30, ROWS * 19 + HEAD + 22, 0},
+    {"Note",      300, 120, 560, 390, 0},
+    {"Disegno",   400, 90, CW * CELL + 24, CH * CELL + HEAD + 60, 0},
+    {"Info",      400, 200, 460, HEAD + 190, 0},
+    {"File",      330, 80, 580, 510, 0},
+    {"Impostazioni", 380, 110, 520, HEAD + 350, 0},
+    {"Web",       150, 46, 1060, 670, 0},
+    {"Codice",    260, 46, 940, HEAD + 624, 0},
+    {"Store",     230, 56, 900, 640, 0},
+    {"Programma", 340, 160, CW * CELL + 16, CH * CELL + HEAD + 8, 0}
 };
-static int order[APPS] = {SCREEN, STORE, WEB, SETTINGS, FILES, ABOUT, PAINT, NOTES, TERM};   /* l'ultima e' davanti */
+static int order[APPS] = {SCREEN, STORE, CODE, WEB, SETTINGS, FILES, ABOUT, PAINT, NOTES, TERM};   /* l'ultima e' davanti */
 
 static void print(const char *s);
 static int setup_step;      /* 1..4 durante il primo avvio, poi 0 */
-static int removed;         /* app di sistema disinstallate, un bit ciascuna */
+static int removed = 1 << CODE;     /* app disinstallate, un bit ciascuna; Codice si scarica dallo Store */
+static int from_code;               /* il programma in corso e' dell'app Codice */
 static u8 prog_back[CH][CW], prog_front[CH][CW];    /* schermo dei programmi */
 static int prog_task = -1, prog_key;
 static char prog_name[FS_NAME];
@@ -117,6 +119,7 @@ static void bring_front(int id)
     for (i = 0; i < APPS; i++) if (order[i] != id) order[j++] = order[i];
     order[APPS - 1] = id;
     win[id].open = 1;
+    if (id == CODE) code_open();
 }
 
 static void close_window(int id)
@@ -203,7 +206,13 @@ static void memory_test(void)
 
 /* ---------- Semi ---------- */
 
-void app_print(const char *text) { print(text); }
+static int from_code_flag(void);
+
+void app_print(const char *text)
+{
+    if (from_code_flag()) code_message(text);
+    else print(text);
+}
 
 void app_rect(long long x, long long y, long long w, long long h, int color)
 {
@@ -250,6 +259,8 @@ int app_key(void)
 
 void app_show(void) { memcpy(prog_front, prog_back, sizeof(prog_front)); }
 
+static int from_code_flag(void) { return from_code && order[APPS - 1] == CODE; }
+
 static void stop_program(void)
 {
     if (prog_task > 0) task_kill(prog_task);
@@ -260,6 +271,7 @@ static void stop_program(void)
 static void start_program(const char *name, const char *data, int len)
 {
     stop_program();
+    from_code = 0;
     memset(prog_back, 0, sizeof(prog_back));
     memset(prog_front, 0, sizeof(prog_front));
     prog_key = 0;
@@ -356,7 +368,7 @@ static void restore_examples(void)
 static void welcome(int first_time)
 {
     rows_used = 0;
-    print(T("Benvenuto in Tiglio OS 0.9", "Welcome to Tiglio OS 0.9"));
+    print(T("Benvenuto in Tiglio OS 0.10", "Welcome to Tiglio OS 0.10"));
     print(disk_text());
     if (first_time) {
         add_file(T("leggimi.txt", "readme.txt"), T("Benvenuto in Tiglio OS!", "Welcome to Tiglio OS!"));
@@ -392,6 +404,22 @@ static void build_file(const char *name)
     print_value(T("Creato il programma .tig, byte: ", "Built .tig program, bytes: "), n, "");
 }
 
+int lesson_run(const char *source)
+{
+    static char out[FS_SIZE];
+    int n;
+    stop_program();
+    from_code = 1;                      /* anche gli errori vanno nell'app */
+    n = tig_build(source, out);
+    if (!n) return 0;
+    start_program("code", out, n);
+    from_code = 1;
+    return prog_task > 0;
+}
+
+void lesson_stop(void) { if (from_code) stop_program(); }
+int  lesson_running(void) { return from_code && prog_task > 0; }
+
 static void run_file(const char *name)
 {
     static char out[FS_SIZE];
@@ -406,7 +434,7 @@ static void run_file(const char *name)
 
 /* ---------- Tiglio Store ---------- */
 
-#define SYSTEM_APPS 7       /* le prime sette app del desktop; lo Store resta sempre */
+#define SYSTEM_APPS 8       /* le app del desktop prima dello Store, che resta sempre */
 
 static const char *app_name(int id);
 static void save_settings(void);
@@ -468,13 +496,20 @@ static void open_app(int row)
     start_program(name, f->data, f->len);
 }
 
-static void store_action(char action)
+/* La n-esima icona del desktop e' la riga dello Store ritornata, -1 se non c'e'.
+   La riga SYSTEM_APPS - 1... vedi desktop_item: lo Store sta dopo le app di sistema. */
+static int desktop_item(int n)
 {
-    if (action == 'w' && store_row > 0) store_row--;
-    else if (action == 's' && store_row < store_rows() - 1) store_row++;
-    else if (action == 'i') toggle_install(store_row);
-    else if (action == '\n') open_app(store_row);
+    int i;
+    for (i = 0; i < SYSTEM_APPS; i++)
+        if (installed(i) && n-- == 0) return i;
+    if (n-- == 0) return -2;                    /* lo Store */
+    for (i = SYSTEM_APPS; i < store_rows(); i++)
+        if (installed(i) && n-- == 0) return i;
+    return -1;
 }
+
+static void store_action(char action);
 
 /* ---------- hardware e rete ---------- */
 
@@ -537,7 +572,7 @@ static void exec(const char *name)
     for (i = 0; i < 4; i++)
         if (str_eq(name, apps[i].name)) {
             if (task_exec(apps[i].name, apps[i].start, apps[i].end - apps[i].start) < 0)
-                print(T("Troppe attivita' o memoria esaurita", "Too many tasks or out of memory"));
+                print(T("Troppe attivit\340 o memoria esaurita", "Too many tasks or out of memory"));
             return;
         }
     print(T("Programmi: ciao, crash, priv, spia", "Programs: ciao, crash, priv, spia"));
@@ -584,8 +619,8 @@ static void run(char *cmd)
         memory_test();
     } else if (str_eq(cmd, "primes")) {
         int id = task_create("primi", primes_task);
-        if (id < 0) print(T("Troppe attivita' o memoria esaurita", "Too many tasks or out of memory"));
-        else print_value(T("Avviata l'attivita' ", "Started task "), id, "");
+        if (id < 0) print(T("Troppe attivit\340 o memoria esaurita", "Too many tasks or out of memory"));
+        else print_value(T("Avviata l'attivit\340 ", "Started task "), id, "");
     } else if (str_eq(cmd, "edit")) {
         if (!*arg || str_len(arg) >= FS_NAME || !fs_create(arg)) { print(T("Uso: edit FILE", "Usage: edit FILE")); return; }
         str_copy(editing, arg, FS_NAME);
@@ -678,6 +713,7 @@ static const char *app_name(int id)
 {
     switch (id) {
     case STORE: return "Store";
+    case CODE: return T("Codice", "Code");
     case SCREEN: return prog_name;
     case ABOUT: return "Info";
     case TERM: return T("Terminale", "Terminal");
@@ -699,9 +735,10 @@ static void save_settings(void)
     f->data[2] = lang_it ? 'i' : 'e';
     f->data[3] = (char)('0' + cursor_style);
     f->data[4] = (char)('0' + (removed & 15));
-    f->data[5] = (char)('0' + (removed >> 4));
-    f->data[6] = 0;
-    f->len = 6;
+    f->data[5] = (char)('0' + ((removed >> 4) & 15));
+    f->data[6] = 'c';
+    f->data[7] = 0;
+    f->len = 7;
     save();
 }
 
@@ -714,7 +751,8 @@ static int load_settings(void)
     if (f->data[1] >= '0' && f->data[1] <= '3') wallpaper = f->data[1] - '0';
     lang_it = f->data[2] == 'i';
     if (f->data[3] >= '0' && f->data[3] <= '3') cursor_style = f->data[3] - '0';
-    if (f->len >= 6) removed = ((f->data[4] - '0') & 15) | (((f->data[5] - '0') & 7) << 4);
+    if (f->len >= 6) removed = ((f->data[4] - '0') & 15) | (((f->data[5] - '0') & 15) << 4);
+    if (f->len < 7) removed |= 1 << CODE;       /* configurazione di prima dell'app Codice */
     return 1;
 }
 
@@ -879,7 +917,7 @@ static void key_event(KeyEvent *e)
     }
     if (e->type >= EV_F1 && e->type <= EV_F6) { bring_front(e->type - EV_F1); return; }
     if (e->type == EV_F7) { bring_front(WEB); return; }
-    if (e->type == EV_F8) { if (top == WEB && win[WEB].open) web_key(EV_F8, 0); return; }
+    if (e->type == EV_F8 && top == WEB && win[WEB].open) { web_key(EV_F8, 0); return; }
     if (e->type == EV_TAB) {
         int i;
         for (i = 0; i < APPS; i++)
@@ -887,7 +925,13 @@ static void key_event(KeyEvent *e)
         return;
     }
     if (!win[top].open) return;
+    if (top == CODE && lesson_running()) {          /* i tasti vanno al programma */
+        if (e->type == EV_ESC) lesson_stop();
+        else if (e->type == EV_KEY) prog_key = (u8)e->ch;
+        return;
+    }
     if (e->type == EV_ESC) {
+        if (top == CODE) lesson_stop();
         if (top == SCREEN) stop_program();
         close_window(top);
         return;
@@ -899,8 +943,9 @@ static void key_event(KeyEvent *e)
         return;
     }
     if (top == WEB) { web_key(e->type, e->ch); return; }
+    if (top == CODE) { code_key(e->type, e->ch); return; }
     if (e->type == EV_UP || e->type == EV_DOWN) return;
-    if (e->type >= EV_COPY) { if (top == NOTES) text_action(e->type); return; }
+    if (e->type >= EV_COPY) { if (top == NOTES && e->type <= EV_PASTE) text_action(e->type); return; }
 
     if (top == TERM) {
         if (e->ch == '\n') {
@@ -942,309 +987,13 @@ static int inside(int x, int y, int w, int h)
     return mouse_x >= x && mouse_x < x + w && mouse_y >= y && mouse_y < y + h;
 }
 
-static void mouse_update(void)
-{
-    static int was_down, drag = -1, dx, dy;
-    int down = mouse_buttons & 1, i;
-
-    if (setup_step) {
-        if (down && !was_down) {
-            for (i = 0; i < setup_choices(); i++)
-                if (inside(screen_w / 2 - 200, 260 + i * 60, 400, 48)) setup_choose(i);
-            if (inside(screen_w / 2 - 100, 540, 200, 52)) setup_next();
-        }
-        was_down = down;
-        return;
-    }
-    if (down && !was_down) {
-        if (mouse_y >= screen_h - BAR) {
-            int slot = 0;
-            for (i = 0; i < ICONS; i++)
-                if (!(removed & (1 << i))) {
-                    if (inside(8 + slot * 48, screen_h - BAR, 44, BAR)) bring_front(i);
-                    slot++;
-                }
-        } else {
-            int hit = 0;
-            for (i = APPS - 1; i >= 0; i--) {
-                Window *w = &win[order[i]];
-                int id = order[i];
-                if (!w->open || !inside(w->x, w->y, w->w, w->h)) continue;
-                hit = 1;
-                bring_front(id);
-                if (inside(w->x + w->w - HEAD, w->y, HEAD, HEAD)) {
-                    if (id == SCREEN) stop_program();
-                    close_window(id);
-                }
-                else if (mouse_y < w->y + HEAD) { drag = id; dx = mouse_x - w->x; dy = mouse_y - w->y; }
-                else if (id == FILES) {
-                    int row = (mouse_y - w->y - HEAD - 8) / 18;
-                    if (mouse_y >= w->y + HEAD + 8 && row < 16 && nth_file(first_row() + row)) {
-                        selected = first_row() + row;
-                        confirm_delete = -1;
-                    }
-                    for (i = 0; i < 5; i++)
-                        if (inside(w->x + 8 + i * 102, w->y + w->h - 36, 96, 28)) files_action(file_keys[i]);
-                } else if (id == SETTINGS) {
-                    for (i = 0; i < 4; i++)
-                        if (inside(w->x + 16, w->y + HEAD + 12 + i * 36, w->w - 32, 30))
-                            settings_action("ltps"[i]);
-                } else if (id == STORE) {
-                    int row = (mouse_y - w->y - HEAD - 30) / 22;
-                    if (mouse_y >= w->y + HEAD + 30 && row < store_rows()) store_row = row;
-                    if (inside(w->x + 16, w->y + w->h - 40, 190, 30)) store_action('i');
-                    if (inside(w->x + 220, w->y + w->h - 40, 120, 30)) store_action('\n');
-                } else if (id == WEB) {
-                    web_click(mouse_x - w->x, mouse_y - w->y - HEAD);
-                } else if (id == PAINT)
-                    for (i = 0; i < 6; i++)
-                        if (inside(w->x + 8 + i * 30, w->y + HEAD + CH * CELL + 8, 24, 24)) brush = i;
-                break;
-            }
-            if (!hit) {                             /* icone sul desktop */
-                int slot = 0, n;
-                for (i = 0; i < ICONS; i++)
-                    if (!(removed & (1 << i))) {
-                        if (inside(20, 20 + slot * 90, 80, 72)) bring_front(i);
-                        slot++;
-                    }
-                for (i = 0, n = 0; i < store_count; i++)
-                    if (installed(SYSTEM_APPS + i)) {
-                        if (inside(112 + n / 8 * 84, 20 + n % 8 * 90, 80, 72)) open_app(SYSTEM_APPS + i);
-                        n++;
-                    }
-            }
-        }
-    }
-    if (!down) drag = -1;
-    if (drag >= 0) {
-        win[drag].x = mouse_x - dx;
-        win[drag].y = mouse_y - dy;
-        if (win[drag].y < 0) win[drag].y = 0;
-    } else if (down && order[APPS - 1] == PAINT && win[PAINT].open) {
-        int x = mouse_x - win[PAINT].x - 8, y = mouse_y - win[PAINT].y - HEAD;
-        if (x >= 0 && y >= 0 && x < CW * CELL && y < CH * CELL) canvas[y / CELL][x / CELL] = (u8)brush;
-    }
-    was_down = down;
-}
-
-/* ---------- disegno ---------- */
-
-static void draw_window(int id, int active)
-{
-    Window *w = &win[id];
-    int i, j, x = w->x, y = w->y;
-
-    gfx_rect(x + 6, y + 6, w->w, w->h, 0x0c2b25);
-    gfx_rect(x, y, w->w, w->h, id == TERM ? 0x161a20 : 0xf4f1ea);
-    gfx_rect(x, y, w->w, HEAD, active ? 0x3f8f5f : 0x6b7a72);
-    gfx_text(x + 10, y + 7, id == NOTES ? editing : app_name(id), 0xffffff, 2);
-    gfx_text(x + w->w - 20, y + 7, "x", 0xffffff, 2);
-    y += HEAD;
-
-    if (id == TERM) {
-        for (i = 0; i < rows_used; i++) gfx_text(x + 10, y + 8 + i * 18, screen[i], 0xd7e3dc, 2);
-        gfx_text(x + 10, y + 8 + rows_used * 18, ">", 0x7fd99a, 2);
-        gfx_text(x + 34, y + 8 + rows_used * 18, line, 0xffffff, 2);
-        if (active && (ticks / 50) % 2 == 0)
-            gfx_rect(x + 34 + line_len * 12, y + 8 + rows_used * 18, 10, 14, 0x7fd99a);
-    } else if (id == NOTES) {
-        File *f = fs_find(editing);
-        int cx = 0, cy = 0, first, total = 0;
-        for (i = 0; f && i < f->len; i++) {          /* conta le righe a schermo */
-            if (f->data[i] == '\n') { cx = 0; total++; continue; }
-            if (cx == 40) { cx = 0; total++; }
-            cx++;
-        }
-        first = total > 15 ? total - 15 : 0;         /* si vede sempre il fondo */
-        cx = 0;
-        for (i = 0; f && i < f->len; i++) {
-            if (f->data[i] == '\n') { cx = 0; cy++; continue; }
-            if (cx == 40) { cx = 0; cy++; }
-            if (cy >= first) gfx_char(x + 10 + cx * 12, y + 10 + (cy - first) * 18, f->data[i], 0x20242b, 2);
-            cx++;
-        }
-        if (active) gfx_rect(x + 10 + cx * 12, y + 10 + (cy - first) * 18, 2, 14, 0x20242b);
-    } else if (id == PAINT) {
-        gfx_rect(x + 8, y, CW * CELL, CH * CELL, palette[0]);
-        for (j = 0; j < CH; j++)
-            for (i = 0; i < CW; i++)
-                if (canvas[j][i]) gfx_rect(x + 8 + i * CELL, y + j * CELL, CELL, CELL, palette[canvas[j][i]]);
-        for (i = 0; i < 6; i++) {
-            if (i == brush) gfx_rect(x + 6 + i * 30, y + CH * CELL + 6, 28, 28, 0x3f8f5f);
-            gfx_rect(x + 8 + i * 30, y + CH * CELL + 8, 24, 24, palette[i]);
-        }
-        gfx_text(x + 200, y + CH * CELL + 14, T("1-6 colore, c pulisci", "1-6 color, c clear"), 0x20242b, 2);
-    } else if (id == FILES) {
-        File *f;
-        for (i = 0; i < 16 && (f = nth_file(first_row() + i)) != 0; i++) {
-            char num[24];
-            if (first_row() + i == selected) gfx_rect(x + 8, y + 6 + i * 18, w->w - 16, 18, 0xbfe3c9);
-            gfx_text(x + 14, y + 8 + i * 18, f->name, 0x20242b, 2);
-            str_num(num, f->len, 1);
-            gfx_text(x + 390, y + 8 + i * 18, num, 0x6b7a72, 2);
-        }
-        if (confirm_delete >= 0)
-            gfx_text(x + 14, w->y + w->h - 54, T("Premi ancora Elimina per confermare", "Press Delete again to confirm"), 0xd9483b, 2);
-        for (i = 0; i < 5; i++) {
-            gfx_rect(x + 8 + i * 102, w->y + w->h - 36, 96, 28, 0x3f8f5f);
-            gfx_text(x + 14 + i * 102, w->y + w->h - 29, file_button(i), 0xffffff, 2);
-        }
-    } else if (id == SCREEN) {
-        for (j = 0; j < CH; j++)
-            for (i = 0; i < CW; i++)
-                gfx_rect(x + 8 + i * CELL, y + 4 + j * CELL, CELL, CELL, palette[prog_front[j][i]]);
-    } else if (id == STORE) {
-        gfx_text(x + 16, y + 10, T("App        autore   stato", "App        author   state"), 0x6b7a72, 2);
-        for (i = 0; i < store_rows(); i++) {
-            int system = i < SYSTEM_APPS, on = installed(i);
-            const char *name = system ? app_name(i) : T(store_apps[i - SYSTEM_APPS].name_it, store_apps[i - SYSTEM_APPS].name_en);
-            if (i == store_row) gfx_rect(x + 8, y + 28 + i * 22, w->w - 16, 22, 0xbfe3c9);
-            gfx_text(x + 16, y + 32 + i * 22, name, 0x20242b, 2);
-            gfx_text(x + 208, y + 32 + i * 22, system ? T("sistema", "system") : "TIGLIO", 0x6b7a72, 2);
-            gfx_text(x + 316, y + 32 + i * 22, on ? T("installata", "installed") : "-", on ? 0x2f6f48 : 0x6b7a72, 2);
-        }
-        if (store_row >= SYSTEM_APPS)
-            gfx_text(x + 16, w->y + w->h - 62, T(store_apps[store_row - SYSTEM_APPS].desc_it,
-                                                store_apps[store_row - SYSTEM_APPS].desc_en), 0x20242b, 1);
-        gfx_rect(x + 16, w->y + w->h - 40, 190, 30, 0x3f8f5f);
-        gfx_text(x + 24, w->y + w->h - 32, installed(store_row) ? T("i Disinstalla", "i Remove") : T("i Installa", "i Install"), 0xffffff, 2);
-        gfx_rect(x + 220, w->y + w->h - 40, 120, 30, installed(store_row) ? 0x3f8f5f : 0xaab4ae);
-        gfx_text(x + 232, w->y + w->h - 32, T("Apri", "Open"), 0xffffff, 2);
-    } else if (id == WEB) {
-        web_draw(x, y);
-    } else if (id == SETTINGS) {
-        static const char *pointer_it[4] = {"bianco", "nero", "giallo", "grande"};
-        static const char *pointer_en[4] = {"white", "black", "yellow", "large"};
-        char out[COLS + 1];
-        for (i = 0; i < 4; i++) gfx_rect(x + 16, y + 12 + i * 36, w->w - 32, 30, 0xbfe3c9);
-        gfx_text(x + 24, y + 20, T("l  Lingua: italiano", "l  Language: English"), 0x20242b, 2);
-        gfx_text(x + 24, y + 56, layout_it ? T("t  Tastiera: italiana", "t  Keyboard: Italian")
-                                           : T("t  Tastiera: americana", "t  Keyboard: US"), 0x20242b, 2);
-        str_copy(out, T("p  Cursore: ", "p  Pointer: "), 20);
-        str_copy(out + str_len(out), T(pointer_it[cursor_style], pointer_en[cursor_style]), 12);
-        gfx_text(x + 24, y + 92, out, 0x20242b, 2);
-        gfx_text(x + 24, y + 128, T("s  Cambia sfondo", "s  Change wallpaper"), 0x20242b, 2);
-        gfx_text(x + 24, y + 170, disk_state == DISK_OK ? T("Disco: pronto", "Disk: ready")
-                                                        : T("Disco: solo RAM", "Disk: RAM only"), 0x20242b, 2);
-        cable_text(out);     gfx_text(x + 24, y + 196, out, 0x20242b, 2);
-        wifi_text(out);      gfx_text(x + 24, y + 222, out, 0x20242b, 2);
-        bluetooth_text(out); gfx_text(x + 24, y + 248, out, 0x20242b, 2);
-        gfx_text(x + 24, y + 290, T("Le scelte vengono salvate.", "Choices are saved."), 0x6b7a72, 2);
-    } else {
-        gfx_text(x + 20, y + 20, "Tiglio OS 0.9", 0x2f6f48, 4);
-        gfx_text(x + 20, y + 72, T("Un sistema operativo da zero.", "An operating system from scratch."), 0x20242b, 2);
-        gfx_text(x + 20, y + 100, T("Open source, licenza MIT.", "Open source, MIT license."), 0x20242b, 2);
-        gfx_text(x + 20, y + 128, T("Nessun account, nessuna raccolta", "No accounts, no data"), 0x20242b, 2);
-        gfx_text(x + 20, y + 152, T("di dati, nessuna rete.", "collection, no telemetry."), 0x20242b, 2);
-    }
-}
-
-static void draw_cursor(void)
-{
-    static const char *shape[12] = {
-        "X", "XX", "X.X", "X..X", "X...X", "X....X", "X.....X",
-        "X......X", "X...XXXXX", "X..X", "X.X", "XX"
-    };
-    static const u32 fill[4] = {0xffffff, 0x101010, 0xf0b429, 0xffffff};
-    int i, j, s = cursor_style == 3 ? 3 : 2;
-    u32 edge = cursor_style == 1 ? 0xffffff : 0;
-    for (j = 0; j < 12; j++)
-        for (i = 0; shape[j][i]; i++)
-            gfx_rect(mouse_x + i * s, mouse_y + j * s, s, s, shape[j][i] == 'X' ? edge : fill[cursor_style]);
-}
-
-static void draw_setup(void)
-{
-    char step[24];
-    int i, x = screen_w / 2 - 200;
-    const char *title = setup_step == 1 ? "Language / Lingua" :
-                        setup_step == 2 ? T("Tastiera", "Keyboard") :
-                        setup_step == 3 ? T("Cursore", "Pointer") : T("Sfondo", "Wallpaper");
-
-    gfx_text(screen_w / 2 - 162, 80, "Tiglio OS setup", 0xbfe3c9, 4);
-    gfx_text(screen_w / 2 - str_len(title) * 9, 170, title, 0xffffff, 3);
-    str_copy(step, T("Passo ", "Step "), 8);
-    str_num(step + str_len(step), setup_step, 1);
-    str_copy(step + str_len(step), "/4", 4);
-    gfx_text(screen_w / 2 - str_len(step) * 6, 214, step, 0xbfe3c9, 2);
-    for (i = 0; i < setup_choices(); i++) {
-        char num[4];
-        str_num(num, i + 1, 1);
-        gfx_rect(x, 260 + i * 60, 400, 48, i == setup_current() ? 0x3f8f5f : 0xf4f1ea);
-        gfx_text(x + 16, 274 + i * 60, num, i == setup_current() ? 0xffffff : 0x20242b, 3);
-        gfx_text(x + 60, 274 + i * 60, setup_label(i), i == setup_current() ? 0xffffff : 0x20242b, 3);
-    }
-    gfx_rect(screen_w / 2 - 100, 540, 200, 52, 0xf0b429);
-    gfx_text(screen_w / 2 - 54, 556, setup_step == 4 ? T("Inizia", "Start") : T("Avanti", "Next"), 0x20242b, 3);
-    gfx_text(screen_w / 2 - 276, 620, T("Numeri o mouse per scegliere, Invio per continuare",
-                                          "Numbers or mouse to choose, Enter to continue"), 0xffffff, 2);
-}
-
-static void draw(void)
-{
-    static const u8 base[4][3] = {{20, 74, 64}, {24, 44, 92}, {70, 34, 82}, {40, 42, 48}};
-    char t[8];
-    int i;
-
-    for (i = 0; i < screen_h; i += 8)        /* sfondo sfumato */
-        gfx_rect(0, i, screen_w, 8, ((u32)(base[wallpaper][0] + i / 24) << 16) | ((u32)(base[wallpaper][1] + i / 14) << 8) |
-                 (base[wallpaper][2] + i / 20));
-    if (setup_step) {
-        draw_setup();
-        draw_cursor();
-        gfx_flip();
-        return;
-    }
-    gfx_text(screen_w - 200, 24, "Tiglio OS", 0xbfe3c9, 3);
-
-    {                                           /* icone sul desktop */
-        int slot = 0, n;
-        for (i = 0; i < ICONS; i++)
-            if (!(removed & (1 << i))) {
-                icon_draw(i, 36, 20 + slot * 90, 4);
-                gfx_text(60 - str_len(app_name(i)) * 3, 74 + slot * 90, app_name(i), 0xffffff, 1);
-                slot++;
-            }
-        for (i = 0, n = 0; i < store_count; i++)
-            if (installed(SYSTEM_APPS + i)) {
-                static const u32 tint[5] = {0xd9483b, 0x2f6fd0, 0xf0b429, 0x6b4fa0, 0x2a8f88};
-                const char *name = T(store_apps[i].name_it, store_apps[i].name_en);
-                int ix = 128 + n / 8 * 84, iy = 20 + n % 8 * 90;
-                char initial[2];
-                initial[0] = name[0];
-                initial[1] = 0;
-                gfx_rect(ix, iy, 48, 48, tint[i % 5]);
-                gfx_text(ix + 13, iy + 10, initial, 0xffffff, 4);
-                gfx_text(ix + 24 - str_len(name) * 3, iy + 54, name, 0xffffff, 1);
-                n++;
-            }
-    }
-
-    for (i = 0; i < APPS; i++)
-        if (win[order[i]].open) draw_window(order[i], i == APPS - 1);
-
-    gfx_rect(0, screen_h - BAR, screen_w, BAR, 0x10201c);
-    {
-        int slot = 0;
-        for (i = 0; i < ICONS; i++)
-            if (!(removed & (1 << i))) {
-                gfx_rect(8 + slot * 48, screen_h - BAR + 3, 44, BAR - 6, win[i].open ? 0x3f8f5f : 0x2a3b35);
-                icon_draw(i, 18 + slot * 48, screen_h - BAR + 6, 2);
-                slot++;
-            }
-    }
-    clock_text(t);
-    gfx_text(screen_w - 76, screen_h - BAR + 11, t, 0xffffff, 2);
-
-    draw_cursor();
-    gfx_flip();
-}
+#include "ui.inc"
 
 void kernel_main(BootInfo *bi)
 {
     KeyEvent e;
-    u64 last = 0;
+    u64 last = 0, drawn = 0;
+    int dirty = 1, seen_x = -1, seen_y = -1, seen_buttons = 0;
 
     boot = bi;
     gfx_init(bi);
@@ -1262,20 +1011,41 @@ void kernel_main(BootInfo *bi)
     net_init();
     interrupts_init();
     for (;;) {
-        while (input_key(&e)) key_event(&e);
+        while (input_key(&e)) { key_event(&e); dirty = 1; }
         {
             char message[64];
-            while (task_message(message)) print(message);
+            int ended = prog_task > 0 && tasks[prog_task].used != TASK_RUNNING;
+            while (task_message(message)) {
+                if (from_code && message[0] == 'c' && message[1] == 'o' && message[2] == 'd' && message[3] == 'e' && message[4] == ' ') {
+                    /* "code ha finito" non serve; un'eccezione invece si mostra */
+                    int i;
+                    for (i = 5; message[i] && !(message[i] == 'C' && message[i + 1] == 'P'); i++) ;
+                    if (message[i]) code_message(T("Fermato: errore CPU", "Stopped: CPU error"));
+                } else if (from_code) code_message(message);
+                else print(message);
+            }
             task_reap();
-            if (prog_task > 0 && tasks[prog_task].used != TASK_RUNNING) prog_task = -1;
+            if (ended) {
+                prog_task = -1;
+                if (from_code) code_finished();
+            }
             net_poll();
             web_poll();
         }
         if (note_changed && ticks - note_changed >= 100) save();   /* dopo 1 s di pausa */
         if (ticks - last >= 3) {             /* circa 33 fotogrammi al secondo */
-            last = ticks;
+            /* si ridisegna solo se serve: il resto del tempo va a rete e programmi */
+            if (mouse_x != seen_x || mouse_y != seen_y || mouse_buttons != seen_buttons || mouse_wheel) dirty = 1;
+            seen_x = mouse_x;
+            seen_y = mouse_y;
+            seen_buttons = mouse_buttons;
             mouse_update();
-            draw();
+            if (dirty || prog_task > 0 || ticks - drawn >= (web_loading() ? 15 : 25)) {
+                draw();
+                dirty = 0;
+                drawn = ticks;
+            }
+            last = ticks;
         }
         __halt();
     }

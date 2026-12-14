@@ -1,0 +1,297 @@
+"""Prepara font sfumati, icone e puntatori di Tiglio OS (serve Pillow).
+Le icone sono disegnate qui, 4 volte piu' grandi e poi ridotte.
+SPDX-License-Identifier: MIT"""
+import pathlib
+import sys
+
+from PIL import Image, ImageDraw, ImageFont
+
+FONTS = [("NotoSans-Regular.ttf", 13), ("NotoSans-Regular.ttf", 15), ("NotoSans-Bold.ttf", 14),
+         ("NotoSans-Bold.ttf", 20), ("NotoSans-Bold.ttf", 34), ("DejaVuSansMono.ttf", 15)]
+STORE_APPS = ["bounce", "catch", "counter", "dice", "dodge", "fireworks", "guess", "pong",
+              "reaction", "sketch", "stopwatch", "trail"]
+SIZES = [56, 44, 24]
+S = 224                     # tela di disegno delle icone
+W = (255, 255, 255, 255)
+
+
+def tile(top, bottom):
+    """Quadrato molto arrotondato con sfumatura verticale e un filo di luce."""
+    grad = Image.new("RGBA", (S, S))
+    d = ImageDraw.Draw(grad)
+    for y in range(S):
+        d.line([(0, y), (S, y)], tuple(a + (b - a) * y // (S - 1) for a, b in zip(top, bottom)) + (255,))
+    mask = Image.new("L", (S, S), 0)
+    ImageDraw.Draw(mask).rounded_rectangle([4, 4, S - 5, S - 5], 52, fill=255)
+    out = Image.new("RGBA", (S, S), (0, 0, 0, 0))
+    out.paste(grad, (0, 0), mask)
+    light = Image.new("RGBA", (S, S), (0, 0, 0, 0))
+    ImageDraw.Draw(light).rounded_rectangle([4, 4, S - 5, S - 5], 52, outline=(255, 255, 255, 60), width=4)
+    return Image.alpha_composite(out, light)
+
+
+def line(d, points, width, color=W):
+    d.line(points, color, width, joint="curve")
+    for x, y in (points[0], points[-1]):
+        d.ellipse([x - width / 2, y - width / 2, x + width / 2, y + width / 2], color)
+
+
+def dot(d, x, y, r, color=W):
+    d.ellipse([x - r, y - r, x + r, y + r], color)
+
+
+def box(d, a, b, c, e, r, color=W):
+    d.rounded_rectangle([a, b, c, e], r, fill=color)
+
+
+def terminal(d):
+    line(d, [(56, 74), (98, 112), (56, 150)], 18)
+    line(d, [(114, 156), (170, 156)], 18, (110, 231, 183, 255))
+
+
+def notes(d):
+    box(d, 58, 40, 166, 184, 18)
+    for y, x in ((80, 144), (108, 144), (136, 122)):
+        line(d, [(80, y), (x, y)], 11, (245, 158, 11, 255))
+
+
+def paint(d):
+    d.ellipse([40, 44, 184, 180], W)
+    d.ellipse([122, 126, 170, 170], (190, 24, 93, 255))
+    for x, y, c in ((76, 90, (239, 68, 68)), (112, 70, (245, 158, 11)), (148, 90, (34, 197, 94)), (78, 132, (59, 130, 246))):
+        dot(d, x, y, 15, c + (255,))
+
+
+def info(d):
+    dot(d, 112, 66, 17)
+    box(d, 96, 96, 128, 174, 16)
+
+
+def files(d):
+    box(d, 42, 58, 112, 100, 14, (255, 255, 255, 190))
+    box(d, 42, 76, 182, 170, 18)
+
+
+def settings(d):
+    import math
+    for i in range(8):
+        a = math.pi * i / 4
+        line(d, [(112 + 46 * math.cos(a), 112 + 46 * math.sin(a)), (112 + 70 * math.cos(a), 112 + 70 * math.sin(a))], 26)
+    dot(d, 112, 112, 56)
+    dot(d, 112, 112, 24, (75, 85, 99, 255))
+
+
+def web(d):
+    for box_ in ([44, 44, 180, 180], [82, 44, 142, 180]):
+        d.ellipse(box_, outline=W, width=11)
+    line(d, [(50, 112), (174, 112)], 11)
+    for y in (78, 146):
+        line(d, [(62, y), (162, y)], 9)
+
+
+def code(d):
+    line(d, [(82, 72), (44, 112), (82, 152)], 17)
+    line(d, [(142, 72), (180, 112), (142, 152)], 17)
+    line(d, [(126, 62), (98, 162)], 15)
+
+
+def store(d):
+    d.arc([78, 36, 146, 116], 180, 360, W, 14)
+    line(d, [(85, 74), (85, 92)], 14)
+    line(d, [(139, 74), (139, 92)], 14)
+    box(d, 50, 76, 174, 180, 22)
+    line(d, [(86, 126), (106, 146), (140, 108)], 14, (16, 150, 105, 255))
+
+
+def bounce(d):
+    dot(d, 138, 84, 32)
+    for x, y, r in ((60, 160, 9), (78, 126, 12), (100, 102, 16)):
+        dot(d, x, y, r, (255, 255, 255, 170))
+    line(d, [(46, 184), (178, 184)], 10)
+
+
+def catch(d):
+    d.polygon([(52, 122), (172, 122), (154, 178), (70, 178)], W)
+    dot(d, 112, 64, 22)
+    line(d, [(46, 118), (178, 118)], 12)
+
+
+def counter(d):
+    box(d, 46, 46, 178, 178, 30)
+    c = (79, 70, 229, 255)
+    line(d, [(82, 112), (142, 112)], 17, c)
+    line(d, [(112, 82), (112, 142)], 17, c)
+
+
+def dice(d):
+    box(d, 44, 44, 180, 180, 32)
+    for x, y in ((78, 78), (146, 78), (112, 112), (78, 146), (146, 146)):
+        dot(d, x, y, 13, (225, 29, 72, 255))
+
+
+def dodge(d):
+    d.polygon([(112, 40), (174, 66), (164, 140), (112, 186), (60, 140), (50, 66)], W)
+    line(d, [(90, 110), (108, 130), (140, 90)], 14, (234, 88, 12, 255))
+
+
+def fireworks(d):
+    import math
+    for i in range(10):
+        a = math.pi * i / 5
+        line(d, [(112 + 30 * math.cos(a), 112 + 30 * math.sin(a)), (112 + 70 * math.cos(a), 112 + 70 * math.sin(a))], 10)
+        dot(d, 112 + 82 * math.cos(a + .3), 112 + 82 * math.sin(a + .3), 6)
+    dot(d, 112, 112, 12)
+
+
+def guess(d):
+    f = ImageFont.truetype(str(FONT_DIR / "NotoSans-Bold.ttf"), 150)
+    d.text((112, 110), "?", W, font=f, anchor="mm")
+
+
+def pong(d):
+    box(d, 46, 62, 68, 162, 11)
+    box(d, 156, 62, 178, 162, 11)
+    dot(d, 112, 98, 17)
+
+
+def reaction(d):
+    d.polygon([(124, 32), (60, 124), (106, 124), (96, 192), (166, 92), (118, 92)], W)
+
+
+def sketch(d):
+    d.polygon([(54, 170), (68, 124), (140, 52), (172, 84), (100, 156)], W)
+    line(d, [(122, 70), (154, 102)], 8, (8, 145, 178, 255))
+    line(d, [(110, 182), (176, 182)], 10)
+
+
+def stopwatch(d):
+    d.ellipse([48, 56, 176, 184], outline=W, width=15)
+    line(d, [(112, 36), (112, 54)], 18)
+    line(d, [(112, 120), (112, 86)], 13)
+    line(d, [(112, 120), (138, 132)], 13)
+
+
+def trail(d):
+    line(d, [(48, 170), (48, 116), (110, 116), (110, 62), (168, 62)], 22)
+    dot(d, 170, 62, 21, (253, 224, 71, 255))
+
+
+ICONS = [(terminal, (55, 65, 81), (17, 24, 39)), (notes, (253, 224, 71), (245, 158, 11)),
+         (paint, (244, 114, 182), (190, 24, 93)), (info, (96, 165, 250), (37, 99, 235)),
+         (files, (56, 189, 248), (2, 132, 199)), (settings, (156, 163, 175), (75, 85, 99)),
+         (web, (45, 212, 191), (13, 116, 144)), (code, (167, 139, 250), (91, 33, 182)),
+         (store, (52, 211, 153), (4, 120, 87)),
+         (bounce, (251, 146, 60), (194, 65, 12)), (catch, (74, 222, 128), (21, 128, 61)),
+         (counter, (129, 140, 248), (67, 56, 202)), (dice, (251, 113, 133), (190, 18, 60)),
+         (dodge, (253, 186, 116), (234, 88, 12)), (fireworks, (99, 102, 241), (30, 27, 75)),
+         (guess, (192, 132, 252), (126, 34, 206)), (pong, (71, 85, 105), (15, 23, 42)),
+         (reaction, (250, 204, 21), (202, 138, 4)), (sketch, (34, 211, 238), (8, 145, 178)),
+         (stopwatch, (248, 113, 113), (185, 28, 28)), (trail, (163, 230, 53), (63, 98, 18))]
+
+
+def glyphs():
+    """Piccoli simboli dei comandi (sola trasparenza, 16x16)."""
+    def close(d):
+        line(d, [(18, 18), (46, 46)], 7)
+        line(d, [(46, 18), (18, 46)], 7)
+
+    def back(d):
+        line(d, [(38, 14), (20, 32), (38, 50)], 7)
+
+    def forward(d):
+        line(d, [(26, 14), (44, 32), (26, 50)], 7)
+
+    def reload(d):
+        d.arc([12, 12, 52, 52], 30, 320, W, 7)
+        d.polygon([(38, 6), (58, 20), (36, 28)], W)
+
+    def lock(d):
+        d.arc([20, 8, 44, 40], 180, 360, W, 7)
+        box(d, 14, 28, 50, 56, 7)
+
+    def plus(d):
+        line(d, [(32, 14), (32, 50)], 7)
+        line(d, [(14, 32), (50, 32)], 7)
+
+    def search(d):
+        d.ellipse([10, 10, 42, 42], outline=W, width=7)
+        line(d, [(38, 38), (54, 54)], 8)
+
+    def trash(d):
+        line(d, [(14, 18), (50, 18)], 6)
+        box(d, 20, 22, 44, 56, 5)
+        line(d, [(26, 10), (38, 10)], 6)
+
+    for draw in (close, back, forward, reload, lock, plus, search, trash):
+        im = Image.new("RGBA", (64, 64), (0, 0, 0, 0))
+        draw(ImageDraw.Draw(im))
+        yield im.resize((16, 16), Image.LANCZOS).getchannel("A").tobytes()
+
+
+def cursors():
+    shape = [(0, 0), (0, 17), (4.2, 13.4), (6.8, 19.4), (10, 18), (7.4, 12.2), (12.6, 12.2)]
+    for size in (24, 34):
+        k = size / 22 * 4
+        points = [(8 + x * k, 8 + y * k) for x, y in shape]
+        edge = Image.new("L", (size * 4, size * 4), 0)
+        ImageDraw.Draw(edge).line(points + points[:2], 255, int(2.6 * k), joint="curve")
+        ImageDraw.Draw(edge).polygon(points, 255)
+        fill = Image.new("L", (size * 4, size * 4), 0)
+        ImageDraw.Draw(fill).polygon(points, 255)
+        for im in (edge, fill):
+            yield size, im.resize((size, size), Image.LANCZOS).tobytes()
+
+
+def array(kind, name, values, fmt="%d", per=24):
+    rows = [",".join(fmt % v for v in values[i:i + per]) for i in range(0, len(values), per)]
+    return "static const %s %s[] = {\n%s};\n" % (kind, name, ",\n".join(rows))
+
+
+def main(font_dir, out_path):
+    global FONT_DIR
+    FONT_DIR = pathlib.Path(font_dir)
+    out = ['/* Generato da tools/art2c.py */\n#include "tiglio.h"\n']
+    fonts = []
+    for n, (name, size) in enumerate(FONTS):
+        font = ImageFont.truetype(str(FONT_DIR / name), size)
+        ascent, descent = font.getmetrics()
+        pixels, table = bytearray(), []
+        for code_ in range(32, 256):
+            ch = chr(code_) if not 127 <= code_ < 160 else "?"
+            left, top, right, bottom = font.getbbox(ch)
+            w, h = max(0, right - left), max(0, bottom - top)
+            table.append("{%d,%d,%d,%d,%d,%d}" % (len(pixels), w, h, left, top, round(font.getlength(ch))))
+            if w and h:
+                im = Image.new("L", (w, h), 0)
+                ImageDraw.Draw(im).text((-left, -top), ch, 255, font=font)
+                pixels += im.tobytes()
+        out.append(array("u8", "pix%d" % n, list(pixels), per=32))
+        out.append("static const Glyph gl%d[224] = {%s};\n" % (n, ",\n".join(table)))
+        fonts.append("{gl%d, pix%d, %d}" % (n, n, ascent + descent))
+    out.append("const Font fonts[] = {%s};\n" % ", ".join(fonts))
+
+    images = []
+    for draw, top, bottom in ICONS:
+        im = tile(top, bottom)
+        art = Image.new("RGBA", (S, S), (0, 0, 0, 0))
+        draw(ImageDraw.Draw(art))
+        images.append(Image.alpha_composite(im, art))
+    for k, size in enumerate(SIZES):
+        data = []
+        for im in images:
+            small = im.resize((size, size), Image.LANCZOS)
+            data += [(a << 24) | (r << 16) | (g << 8) | b for r, g, b, a in small.getdata()]
+        out.append(array("u32", "ic%d" % size, data, "0x%x", 12))
+    out.append("const u32 *const icon_art[3] = {%s};\n" % ", ".join("ic%d" % s for s in SIZES))
+
+    out.append(array("u8", "gly", list(b"".join(glyphs())), per=32))
+    out.append("const u8 *const glyph_art = gly;\n")
+    for i, (size, data) in enumerate(cursors()):
+        out.append(array("u8", "cur%d" % i, list(data), per=32))
+    out.append("const u8 *const cursor_art[4] = {cur0, cur1, cur2, cur3};\n")
+    pathlib.Path(out_path).write_text("".join(out), encoding="ascii", newline="\n")
+    print("Grafica: %d font, %d icone" % (len(FONTS), len(images)))
+
+
+if __name__ == "__main__":
+    main(sys.argv[1], sys.argv[2])

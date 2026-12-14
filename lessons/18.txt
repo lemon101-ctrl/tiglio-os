@@ -1,0 +1,37 @@
+level: 0
+title: Manuale: regole | Manual: rules
+expect: 
+== it
+Variabili: da a a z.
+Numeri interi da 0 a 999999999.
+Per andare sotto zero:
+  u = 0 - 1
+'w' e' il codice del tasto w,
+32 e' lo spazio.
+Un # all'inizio e' un commento.
+Un programma sta in 2 KB.
+
+Parole italiane: scrivi mostra se fine ripeti sempre esci tasto aspetta caso colore punto rettangolo pulisci numero guarda
+
+TASTI DELL'APP
+F9 esegui    Esc ferma
+PagSu PagGiu cambia lezione
+F8 manuale
+== en
+Variables: a to z.
+Whole numbers, 0 to 999999999.
+To go below zero:
+  u = 0 - 1
+'w' is the code of the w key,
+32 is space.
+A # at the start is a comment.
+A program holds 2 KB.
+
+KEYS OF THE APP
+F9 run       Esc stop
+PgUp PgDn change lesson
+F8 manual
+== code
+
+== solution
+
