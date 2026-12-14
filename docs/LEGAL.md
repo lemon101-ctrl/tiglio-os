@@ -7,7 +7,7 @@ Checked on 14 December 2026 using public sources. This is not legal advice.
 | Tiglio OS downloaded and used, no data collected | The project processes no personal data, so a privacy notice should not be needed (GDPR art. 13 applies when data is collected). |
 | Legal representative or association | A person established in the EU needs no representative under GDPR art. 27, which concerns those outside the EU. The GDPR does not require an association. |
 | Cyber Resilience Act | Free software that is not monetised is out of scope. |
-| Search and web pages through FrogFind | The user's requests go to an external service with its own rules. Tiglio receives nothing; the README says so. |
+| Web search through DuckDuckGo and visiting sites | The requests go from the user's computer to those services, under their own rules. Tiglio receives nothing; the README says so. |
 | Store with submissions from others | User names, messages and code are received: that is processing of personal data, even through GitHub. The controller has to be identified; there is no lawful anonymous controller. |
 | Digital Services Act | Depends on whether the store is an economic activity. Free and without income helps, but is no guarantee. |
 | Donations or ads | Can turn it into an economic activity, with identification duties. |

@@ -1,14 +1,15 @@
-/* Browser di Tiglio: TCP, HTTP/1.0 e pagine HTML mostrate come testo con i
-   collegamenti numerati. Niente HTTPS, JavaScript o immagini.
-   La ricerca e le pagine solo HTTPS passano da FrogFind, un servizio esterno
-   che le semplifica: vede cio' che cerchi. SPDX-License-Identifier: MIT */
+/* Browser di Tiglio: TCP, HTTP/1.0, HTTPS e pagine HTML mostrate come testo,
+   titoli e collegamenti. Niente CSS, JavaScript o immagini.
+   La ricerca usa DuckDuckGo, che vede cio' che cerchi.
+   SPDX-License-Identifier: MIT */
 #include "tiglio.h"
 
-#define PAGE_MAX   (96 * 1024)
-#define MAX_LINES  600
-#define MAX_LINKS  99
+#define PAGE_MAX   (768 * 1024)
+#define MAX_LINES  3000
+#define MAX_LINKS  250
 #define URL_MAX    256
-#define WINDOW     8192
+#define WINDOW     16384
+#define MSS_OUT    1400
 
 static char page[PAGE_MAX + 1];
 static int page_len;
@@ -30,8 +31,15 @@ static int state;
 static u32 peer, snd_seq, rcv_next;
 static u16 port = 40000;
 static u64 last_activity, retry_at;
-static char request[512];
-static int request_len, acked;
+static char request[640];
+static int request_len, request_done;
+static int secure;                  /* la pagina corrente e' HTTPS */
+static u16 remote = 80;
+/* byte da spedire: restano qui finche' il server non li conferma */
+static char out[6144];
+static int out_len, out_acked, out_sent;
+static u32 out_base;
+static char tls_message[64];
 
 /* ---------- testo della pagina ---------- */
 
@@ -80,33 +88,33 @@ static void append(char *dst, const char *src, int max)
 }
 
 /* Trasforma un href, anche relativo, in un indirizzo completo. */
-static void absolute(char *out, const char *href)
+static void absolute(char *to, const char *href)
 {
     int i, slash = 0;
-    out[0] = 0;
-    if (starts(href, "http://") || starts(href, "https://")) { str_copy(out, href, URL_MAX); return; }
-    if (href[0] == '/' && href[1] == '/') { str_copy(out, "http:", URL_MAX); append(out, href, URL_MAX); return; }
-    str_copy(out, "http://", URL_MAX);
-    append(out, host, URL_MAX);
-    if (href[0] == '/') { append(out, href, URL_MAX); return; }
+    to[0] = 0;
+    if (starts(href, "http://") || starts(href, "https://")) { str_copy(to, href, URL_MAX); return; }
+    if (href[0] == '/' && href[1] == '/') { str_copy(to, secure ? "https:" : "http:", URL_MAX); append(to, href, URL_MAX); return; }
+    str_copy(to, secure ? "https://" : "http://", URL_MAX);
+    append(to, host, URL_MAX);
+    if (href[0] == '/') { append(to, href, URL_MAX); return; }
     for (i = 0; path[i] && path[i] != '?'; i++)
         if (path[i] == '/') slash = i;
     for (i = 0; i <= slash; i++) {
         char c[2];
         c[0] = path[i]; c[1] = 0;
-        append(out, c, URL_MAX);
+        append(to, c, URL_MAX);
     }
     if (href[0] == '?') {                           /* stessa pagina, altra ricerca */
-        str_copy(out, "http://", URL_MAX);
-        append(out, host, URL_MAX);
+        str_copy(to, secure ? "https://" : "http://", URL_MAX);
+        append(to, host, URL_MAX);
         for (i = 0; path[i] && path[i] != '?'; i++) ;
         {
             int n = str_len(out), j;
-            for (j = 0; j < i && n < URL_MAX - 1; j++) out[n++] = path[j];
-            out[n] = 0;
+            for (j = 0; j < i && n < URL_MAX - 1; j++) to[n++] = path[j];
+            to[n] = 0;
         }
     }
-    append(out, href, URL_MAX);
+    append(to, href, URL_MAX);
 }
 
 /* Legge un'entita' o un carattere UTF-8 e ritorna un carattere ASCII. */
@@ -122,6 +130,16 @@ static char decode(const char **p)
     if (*s == '&') {
         for (i = 0; i < 11; i++)
             if (starts(*p, entity[i].name)) { *p += str_len(entity[i].name); return entity[i].value; }
+        if (s[1] == '#' && (s[2] == 'x' || s[2] == 'X')) {      /* esadecimale */
+            int n = 0, j = 3, d;
+            while (j < 9) {
+                d = s[j] >= '0' && s[j] <= '9' ? s[j] - '0' : (s[j] | 32) >= 'a' && (s[j] | 32) <= 'f' ? (s[j] | 32) - 'a' + 10 : -1;
+                if (d < 0) break;
+                n = n * 16 + d;
+                j++;
+            }
+            if (s[j] == ';') { *p += j + 1; return n >= 32 && n < 127 ? (char)n : '?'; }
+        }
         if (s[1] == '#') {
             int n = 0, j = 2;
             while (s[j] >= '0' && s[j] <= '9' && j < 9) n = n * 10 + s[j++] - '0';
@@ -161,6 +179,27 @@ static int tag_is(const char *tag, const char *name)
     return c == ' ' || c == '>' || c == '/' || c == '\n' || c == '\r' || c == 0;
 }
 
+/* I risultati di ricerca passano da un reindirizzamento: si apre
+   direttamente la pagina di destinazione. */
+static void unwrap(char *url)
+{
+    char real[URL_MAX];
+    int i, n = 0;
+    for (i = 0; url[i] && !starts(url + i, "duckduckgo.com/l/?uddg="); i++) ;
+    if (!url[i]) return;
+    for (i += 23; url[i] && url[i] != '&' && n < URL_MAX - 1; i++) {
+        if (url[i] == '%' && url[i + 1] && url[i + 2]) {
+            int a = url[i + 1] | 32, b = url[i + 2] | 32;
+            a = a >= 'a' ? a - 'a' + 10 : a - '0';
+            b = b >= 'a' ? b - 'a' + 10 : b - '0';
+            real[n++] = (char)(a * 16 + b);
+            i += 2;
+        } else real[n++] = url[i];
+    }
+    real[n] = 0;
+    if (starts(real, "http")) str_copy(url, real, URL_MAX);
+}
+
 static void render_html(const char *p)
 {
     int skip = 0, pending = 0;              /* pending: numero del link aperto */
@@ -175,7 +214,7 @@ static void render_html(const char *p)
             }
             while (*end && *end != '>') end++;
             if (closing) tag++;
-            if (tag_is(tag, "script") || tag_is(tag, "style")) skip = !closing;
+            if (tag_is(tag, "script") || tag_is(tag, "style") || tag_is(tag, "svg") || tag_is(tag, "select")) skip = !closing;
             else if (!skip) {
                 if (tag_is(tag, "br") || tag_is(tag, "p") || tag_is(tag, "div") || tag_is(tag, "li") ||
                     tag_is(tag, "tr") || tag_is(tag, "h1") || tag_is(tag, "h2") || tag_is(tag, "h3") ||
@@ -200,8 +239,9 @@ static void render_html(const char *p)
                             else href[n++] = *a++;
                         }
                         href[n] = 0;
-                        if (n && href[0] != '#') {
+                        if (n && href[0] != '#' && !starts(href, "javascript:") && !starts(href, "mailto:")) {
                             absolute(links[link_count], href);
+                            unwrap(links[link_count]);
                             pending = ++link_count;
                             open_link = pending;
                         }
@@ -234,26 +274,6 @@ static void load(const char *url);
 
 static void fail(const char *why) { status = why; state = IDLE; }
 
-/* Pagina che Tiglio non sa aprire da solo: offre il servizio esterno. */
-static void offer_reader(const char *url)
-{
-    clear_page();
-    put_text(T("Questo sito usa HTTPS, che Tiglio non ha ancora.", "This site uses HTTPS, which Tiglio lacks for now."));
-    new_line(); new_line();
-    put_text(T("Puoi leggerlo tramite FrogFind, un servizio esterno", "You can read it through FrogFind, an external"));
-    new_line();
-    put_text(T("che vede l'indirizzo richiesto: digita 1 e Invio.", "service that sees the address: type 1 and Enter."));
-    new_line();
-    str_copy(links[0], "http://frogfind.com/read.php?a=", URL_MAX);
-    append(links[0], url, URL_MAX);
-    link_count = 1;
-    lines[line_count][0] = 0;
-    open_link = 1;
-    put_text(T("> Apri con FrogFind", "> Open with FrogFind"));
-    open_link = 0;
-    status = T("Sito solo HTTPS", "HTTPS only site");
-}
-
 static void finish(void)
 {
     char *body, *p;
@@ -277,15 +297,16 @@ static void finish(void)
                 while (*p && *p != '\r' && *p != '\n' && n < URL_MAX - 1) href[n++] = *p++;
                 href[n] = 0;
                 absolute(target, href);
-                if (starts(target, "https://")) offer_reader(target);
-                else if (++redirects <= 4) load(target);
+                if (++redirects <= 5) load(target);
                 else status = T("Troppi reindirizzamenti", "Too many redirects");
                 return;
             }
     }
     clear_page();
     render_html(body);
-    status = code == 200 ? T("Numero + Invio apre un link, b torna indietro", "Number + Enter opens a link, b goes back") : T("Il sito ha risposto con un errore", "The site answered with an error");
+    status = code != 200 ? T("Il sito ha risposto con un errore", "The site answered with an error")
+           : secure ? T("HTTPS, certificato valido. Clic o numero apre, b torna", "HTTPS, valid certificate. Click or number opens, b back")
+                    : T("Connessione NON cifrata. Clic o numero apre, b torna", "Connection NOT encrypted. Click or number opens, b back");
 }
 
 /* ---------- TCP (una connessione alla volta) ---------- */
@@ -306,11 +327,11 @@ static u16 tcp_checksum(u32 src, u32 dst, const u8 *p, int n)
 
 static void segment(u8 flags, u32 seq, const char *data, int len)
 {
-    static u8 s[24 + 512];
+    static u8 s[24 + MSS_OUT];
     int head = flags & 2 ? 24 : 20;
     memset(s, 0, head);
     put16(s, port);
-    put16(s + 2, 80);
+    put16(s + 2, remote);
     put32(s + 4, seq);
     put32(s + 8, flags & 0x10 ? rcv_next : 0);
     s[12] = (u8)((head / 4) << 4);
@@ -322,45 +343,132 @@ static void segment(u8 flags, u32 seq, const char *data, int len)
     net_send_tcp(peer, s, head + len);
 }
 
+/* Mette in coda cio' che ci sta e ritorna quanti byte ha preso. */
+static int queue(const void *data, int n)
+{
+    if (out_acked == out_len) {
+        out_base += out_len;
+        out_len = out_acked = out_sent = 0;
+    }
+    if (n > (int)sizeof(out) - out_len) n = (int)sizeof(out) - out_len;
+    memcpy(out + out_len, data, n);
+    out_len += n;
+    return n;
+}
+
+static void send_queued(void)
+{
+    while (out_sent < out_len) {
+        int n = out_len - out_sent < MSS_OUT ? out_len - out_sent : MSS_OUT;
+        segment(0x18, out_base + out_sent, out + out_sent, n);
+        out_sent += n;
+        retry_at = ticks + 100;
+    }
+}
+
+static void add_to_page(const void *data, int n)
+{
+    if (n > PAGE_MAX - page_len) n = PAGE_MAX - page_len;
+    memcpy(page + page_len, data, n);
+    page_len += n;
+}
+
+/* Fa avanzare la cifratura con i byte appena arrivati (anche nessuno). */
+static void tls_pump(const u8 *in, int n)
+{
+    for (;;) {
+        int s = tls_state(), len;
+        u8 *buf;
+        if (s & TLS_FROM_APP) {
+            buf = tls_buffer(TLS_FROM_APP, &len);
+            add_to_page(buf, len);
+            tls_done(TLS_FROM_APP, len);
+        } else if (s & TLS_CLOSED) {
+            return;
+        } else if ((s & TLS_TO_NET) && (buf = tls_buffer(TLS_TO_NET, &len), (len = queue(buf, len)) > 0)) {
+            tls_done(TLS_TO_NET, len);
+        } else if ((s & TLS_TO_APP) && request_done < request_len) {
+            buf = tls_buffer(TLS_TO_APP, &len);
+            if (len > request_len - request_done) len = request_len - request_done;
+            memcpy(buf, request + request_done, len);
+            tls_done(TLS_TO_APP, len);
+            request_done += len;
+            if (request_done == request_len) tls_flush();
+        } else if ((s & TLS_FROM_NET) && n) {
+            buf = tls_buffer(TLS_FROM_NET, &len);
+            if (len > n) len = n;
+            memcpy(buf, in, len);
+            tls_done(TLS_FROM_NET, len);
+            in += len;
+            n -= len;
+        } else {
+            return;
+        }
+    }
+}
+
+/* La connessione e' finita: mostra la pagina oppure spiega perche' no. */
+static void closed(void)
+{
+    int error = secure ? tls_error() : 0;
+    if (page_len) { finish(); return; }
+    if (error) {
+        char num[8];
+        str_copy(tls_message, error == 54 || error == 56 || error == 62
+                 ? T("Certificato non valido: pagina non aperta, errore ", "Bad certificate: page not opened, error ")
+                 : T("HTTPS non riuscito, errore ", "HTTPS failed, error "), sizeof(tls_message) - 8);
+        str_num(num, error, 1);
+        append(tls_message, num, sizeof(tls_message));
+        fail(tls_message);
+    } else fail(T("Il sito ha chiuso senza rispondere", "The site closed without answering"));
+}
+
 void web_receive(u32 from, const u8 *p, int len)
 {
     int head, size;
-    u32 seq;
+    u32 seq, confirmed;
     u8 flags;
     if (state < CONNECT || from != peer || len < 20) return;
-    if (get16(p) != 80 || get16(p + 2) != port) return;
+    if (get16(p) != remote || get16(p + 2) != port) return;
     head = (p[12] >> 4) * 4;
     if (head < 20 || head > len || tcp_checksum(from, net_ip(), p, len)) return;
     seq = get32(p + 4);
     flags = p[13];
     size = len - head;
-    if (flags & 4) { fail(T("Connessione rifiutata", "Connection refused")); return; }
+    if (flags & 4) {
+        if (page_len) finish(); else fail(T("Connessione rifiutata", "Connection refused"));
+        return;
+    }
     if (state == CONNECT) {
         if ((flags & 0x12) != 0x12 || get32(p + 8) != snd_seq + 1) return;
         snd_seq++;
         rcv_next = seq + 1;
+        out_base = snd_seq;
+        out_len = out_acked = out_sent = 0;
         state = TRANSFER;
         status = T("Scarico la pagina...", "Downloading...");
-        segment(0x18, snd_seq, request, request_len);
         last_activity = ticks;
         retry_at = ticks + 100;
+        if (secure) tls_pump(0, 0);
+        else queue(request, request_len);
+        send_queued();
         return;
     }
-    if ((flags & 0x10) && get32(p + 8) == snd_seq + request_len) acked = 1;
-    if (seq != rcv_next) { segment(0x10, snd_seq + request_len, 0, 0); return; }
+    confirmed = get32(p + 8) - out_base;
+    if ((flags & 0x10) && confirmed <= (u32)out_len && (int)confirmed > out_acked) out_acked = (int)confirmed;
+    if (seq != rcv_next) { segment(0x10, out_base + out_sent, 0, 0); return; }
     if (size) {
-        int room = PAGE_MAX - page_len, take = size < room ? size : room;
-        memcpy(page + page_len, p + head, take);
-        page_len += take;
         rcv_next += size;
         last_activity = ticks;
-        acked = 1;
+        if (secure) tls_pump(p + head, size);
+        else add_to_page(p + head, size);
+        send_queued();
     }
     if (flags & 1) rcv_next++;
-    if (size || (flags & 1)) segment(0x10, snd_seq + request_len, 0, 0);
-    if ((flags & 1) || page_len == PAGE_MAX) {
-        segment(0x11, snd_seq + request_len, 0, 0);
-        finish();
+    if (size || (flags & 1)) segment(0x10, out_base + out_sent, 0, 0);
+    if ((flags & 1) || page_len == PAGE_MAX || (secure && (tls_state() & TLS_CLOSED))) {
+        segment(0x11, out_base + out_sent, 0, 0);
+        closed();
     }
 }
 
@@ -369,7 +477,11 @@ static void connect_to(u32 ip)
     peer = ip;
     port = (u16)(40000 + (ticks % 20000));
     snd_seq = (u32)ticks * 64007u + 1;
-    page_len = acked = 0;
+    page_len = request_done = 0;
+    if (secure && !tls_start(host)) {
+        fail(T("HTTPS non disponibile su questo processore", "HTTPS not available on this processor"));
+        return;
+    }
     state = CONNECT;
     status = T("Mi collego...", "Connecting...");
     last_activity = ticks;
@@ -381,13 +493,15 @@ static void load(const char *url)
     const char *p = url;
     int n = 0;
     u32 ip;
-    if (starts(p, "https://")) { offer_reader(url); return; }
-    if (starts(p, "http://")) p += 7;
+    secure = 1;                                 /* senza schema si usa HTTPS */
+    if (starts(p, "https://")) p += 8;
+    else if (starts(p, "http://")) { p += 7; secure = 0; }
+    remote = secure ? 443 : 80;
     while (*p && *p != '/' && *p != '?' && n < (int)sizeof(host) - 1) host[n++] = *p++;
     host[n] = 0;
     str_copy(path, *p == '/' ? p : "/", URL_MAX);
     if (*p == '?') append(path, p, URL_MAX);
-    str_copy(current, "http://", URL_MAX);
+    str_copy(current, secure ? "https://" : "http://", URL_MAX);
     append(current, host, URL_MAX);
     append(current, path, URL_MAX);
 
@@ -396,8 +510,9 @@ static void load(const char *url)
     append(request, path, sizeof(request));
     append(request, " HTTP/1.0\r\nHost: ", sizeof(request));
     append(request, host, sizeof(request));
-    append(request, "\r\nUser-Agent: TiglioOS\r\nConnection: close\r\n\r\n", sizeof(request));
+    append(request, "\r\nUser-Agent: TiglioOS\r\nAccept: text/html,*/*\r\nConnection: close\r\n\r\n", sizeof(request));
     request_len = str_len(request);
+    clear_page();                       /* mai il testo vecchio sotto un indirizzo nuovo */
 
     if (!net_ip()) { fail(T("La rete non e' pronta", "The network is not ready")); return; }
     if (net_parse_ip(host, &ip)) connect_to(ip);
@@ -422,7 +537,7 @@ void web_poll(void)
         } else if (ticks >= retry_at) {
             retry_at = ticks + (state == CONNECT ? 50 : 100);
             if (state == CONNECT) segment(0x02, snd_seq, 0, 0);
-            else if (!acked) segment(0x18, snd_seq, request, request_len);
+            else if (out_acked < out_sent) { out_sent = out_acked; send_queued(); }
         }
     }
 }
@@ -453,7 +568,7 @@ void web_open(const char *text)
     } else {                                            /* ricerca */
         static const char hex[] = "0123456789ABCDEF";
         int n;
-        str_copy(url, "http://frogfind.com/?q=", URL_MAX);
+        str_copy(url, "https://html.duckduckgo.com/html/?q=", URL_MAX);
         n = str_len(url);
         for (i = 0; text[i] && n < URL_MAX - 4; i++) {
             unsigned char c = (unsigned char)text[i];
@@ -506,8 +621,8 @@ void web_draw(int x, int y)
         gfx_rect(x + 12 + str_len(shown) * 12, y + 11, 2, 14, 0x20242b);
     } else gfx_text(x + 12, y + 11, current[0] ? current + (str_len(current) > WEB_COLS ? str_len(current) - WEB_COLS : 0)
                                                : T("indirizzo o ricerca", "address or search"), 0x6b7a72, 2);
-    gfx_text(x + 12, y + 36, *status ? status : T("Indirizzo o ricerca, poi Invio. La ricerca usa FrogFind.",
-             "Address or search, then Enter. Search uses FrogFind."), 0x2f6f48, 1);
+    gfx_text(x + 12, y + 36, *status ? status : T("Indirizzo o ricerca, poi Invio. La ricerca usa DuckDuckGo.",
+             "Address or search, then Enter. Search uses DuckDuckGo."), 0x2f6f48, 1);
     for (i = 0; i < WEB_ROWS && top + i <= line_count; i++) {
         int row = top + i, j, ly = y + 50 + i * 18;
         if (title_at[row] && lines[row][0]) gfx_rect(x + 8, ly - 2, WEB_COLS * 12 + 8, 18, 0xdcefe2);

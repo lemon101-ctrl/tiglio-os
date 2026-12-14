@@ -21,6 +21,32 @@ foreach ($name in 'boot', 'hw', 'gfx', 'lib', 'disk', 'mem', 'paging', 'task', '
     $objs += "$out\$name.obj"
 }
 
+# HTTPS: BearSSL e i certificati radice, senza libreria standard
+$vcinc = Join-Path (Split-Path (Split-Path (Split-Path $bin))) 'include'
+$ssl = Join-Path $root 'third_party\bearssl'
+$sslFlags = @('/nologo', '/c', '/O2', '/GS-', '/Gs1000000', '/Zl', '/w', '/X', "/I$ssl\compat", "/I$ssl\inc", "/I$ssl\src", "/I$vcinc",
+    '/DBR_AES_X86NI=0', '/DBR_SSE2=0', '/DBR_RDRAND=0', '/DBR_USE_URANDOM=0', '/DBR_USE_WIN32_RAND=0',
+    '/DBR_USE_UNIX_TIME=0', '/DBR_USE_WIN32_TIME=0')
+if (-not (Test-Path "$out\bearssl.lib")) {
+    New-Item -ItemType Directory -Force "$out\bearssl" | Out-Null
+    # l'elenco e' troppo lungo per la riga di comando: va in un file
+    (Get-ChildItem "$ssl\src" -Recurse -Filter *.c).FullName | ForEach-Object { "`"$_`"" } |
+        Set-Content -Encoding ascii "$out\bearssl.rsp"
+    $log = & $cl @sslFlags "/Fo$out\bearssl\" "@$out\bearssl.rsp"
+    if ($LASTEXITCODE) { $log | Select-String 'error'; throw 'Errore in BearSSL' }
+    & "$bin\lib.exe" /nologo "/OUT:$out\bearssl.lib" "$out\bearssl\*.obj"
+    if ($LASTEXITCODE) { throw 'Errore nella libreria BearSSL' }
+}
+python -I "$root\tools\ca2c.py" "$root\third_party\cacert.pem" "$out\trust_anchors.c"
+if ($LASTEXITCODE) { throw 'Errore nei certificati' }
+foreach ($file in "$root\src\tls.c", "$out\trust_anchors.c") {
+    $obj = "$out\" + [IO.Path]::GetFileNameWithoutExtension($file) + '.obj'
+    & $cl @sslFlags "/I$root\src" /W3 "/Fo$obj" $file
+    if ($LASTEXITCODE) { throw "Errore in $file" }
+    $objs += $obj
+}
+$objs += "$out\bearssl.lib"
+
 & "$bin\link.exe" /nologo /SUBSYSTEM:EFI_APPLICATION /ENTRY:efi_main /NODEFAULTLIB "/OUT:$out\BOOTX64.EFI" $objs
 if ($LASTEXITCODE) { throw 'Errore nel link' }
 

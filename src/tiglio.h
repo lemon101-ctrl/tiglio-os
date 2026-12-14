@@ -144,6 +144,19 @@ int  net_parse_ip(const char *s, u32 *out);
 void net_dns_start(const char *name);
 int  net_dns_result(u32 *ip);       /* 1 trovato, -1 fallito, 0 in attesa */
 
+/* --- HTTPS (tls.c) --- */
+#define TLS_TO_NET   1      /* record cifrati da spedire */
+#define TLS_FROM_NET 2      /* aspetta record dalla rete */
+#define TLS_TO_APP   4      /* si puo' scrivere la richiesta */
+#define TLS_FROM_APP 8      /* c'e' testo in chiaro da leggere */
+#define TLS_CLOSED   16
+int  tls_start(const char *host);
+int  tls_state(void);
+u8  *tls_buffer(int which, int *len);
+void tls_done(int which, int n);
+void tls_flush(void);
+int  tls_error(void);
+
 /* --- browser --- */
 #define WEB_COLS 54
 #define WEB_ROWS 28

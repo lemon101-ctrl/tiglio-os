@@ -12,6 +12,6 @@ Per provarlo su Windows (Visual Studio 2022 con C++, Python 3, VirtualBox 7):
 powershell -ExecutionPolicy Bypass -File .\run.ps1
 ```
 
-La ricerca web passa da FrogFind, un servizio esterno che vede cosa cerchi; la
-connessione non è cifrata. Non avviarlo su un PC vero: per ora è provato solo in
+Il browser usa HTTPS (libreria BearSSL) e la ricerca va su DuckDuckGo, che vede cosa
+cerchi. Non usarlo per password o pagamenti. Non avviarlo su un PC vero: per ora è provato solo in
 VirtualBox.

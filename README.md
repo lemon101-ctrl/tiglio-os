@@ -10,11 +10,11 @@ A small operating system written from scratch, for learning and for fun.
 
 ## What it does
 
-- Own UEFI bootloader and x86-64 kernel, with no third-party code
+- Own UEFI bootloader and x86-64 kernel. The only third-party part is the HTTPS library (see [credits](THIRD_PARTY.md))
 - First-boot setup: language (English or Italian), keyboard, pointer, wallpaper. All changeable later in Settings
 - Desktop and taskbar with icons, movable windows
 - Terminal, notes, paint, file manager and settings
-- Web browser for plain HTTP pages, with search (see the limits below)
+- Web browser with HTTPS, certificate checks and search (see the limits below)
 - Semi, a small language with an interpreter (`run`) and a native x86-64 compiler (`build`) that produces `.tig` programs
 - `.tig` programs and user programs run in ring 3 with their own page tables; a faulty one is stopped and the system keeps running
 - Preemptive multitasking, up to 8 tasks
@@ -24,13 +24,15 @@ A small operating system written from scratch, for learning and for fun.
 
 ## The browser and its limits
 
-Tiglio's browser is written from scratch. It shows the text and links of a page: no
-HTTPS, JavaScript, images or styles, and one page at a time.
+The browser is Tiglio's own code; encryption is done by BearSSL. It shows the text,
+headings and links of a page: no CSS, JavaScript, images or forms, one page at a time.
+Sites that only work with JavaScript (YouTube, Gmail and the like) do not work. BearSSL
+speaks TLS 1.2, so a site that requires TLS 1.3 will not open. A page with a bad
+certificate is not opened.
 
-Searches, and pages that require HTTPS, go through [FrogFind](http://frogfind.com), an
-external service that simplifies web pages. It is not part of Tiglio and it sees what you
-search and which pages you ask for. The connection to it is not encrypted: never type
-passwords or private information.
+Searches go to [DuckDuckGo](https://duckduckgo.com), which sees what you search under its
+own rules. Tiglio itself collects nothing. The browser is young and has had no security
+review: do not use it for passwords or payments.
 
 ## Make a program
 
