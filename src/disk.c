@@ -112,15 +112,16 @@ failed:
     return 0;
 }
 
-static int load_slot(int slot, SlotHeader *out)
+/* files: quanti file aveva la tabella quando fu scritta. */
+static int load_slot(int slot, SlotHeader *out, u32 files)
 {
-    u32 i;
-    if (!ata_read(slot_lba(slot), sector)) return 0;
+    u32 i, bytes = files * (u32)sizeof(File), secs = (bytes + 511) / 512;
+    if (!ata_read(1 + slot * (1 + secs), sector)) return 0;
     *out = *(SlotHeader *)sector;
-    if (out->magic != SLOT_MAGIC || out->size != TABLE_BYTES) return 0;
-    for (i = 0; i < TABLE_SECS; i++)
-        if (!ata_read(slot_lba(slot) + 1 + i, table + i * 512)) return 0;
-    return checksum(table, TABLE_BYTES) == out->sum;
+    if (out->magic != SLOT_MAGIC || out->size != bytes) return 0;
+    for (i = 0; i < secs; i++)
+        if (!ata_read(1 + slot * (1 + secs) + 1 + i, table + i * 512)) return 0;
+    return checksum(table, bytes) == out->sum;
 }
 
 static int disk_is_blank(void)
@@ -157,14 +158,23 @@ int disk_init(void)
     }
 
     disk_state = DISK_OK;
-    for (slot = 0; slot < 2; slot++)
-        if (load_slot(slot, &h) && (best < 0 || h.seq > best_seq)) {
-            best = slot;
-            best_seq = h.seq;
+    {
+        u32 files = FS_FILES;
+        for (;;) {
+            for (slot = 0; slot < 2; slot++)
+                if (load_slot(slot, &h, files) && (best < 0 || h.seq > best_seq)) {
+                    best = slot;
+                    best_seq = h.seq;
+                }
+            if (best >= 0 || files == FS_OLD_FILES) break;
+            files = FS_OLD_FILES;               /* disco di una versione precedente */
         }
-    if (best < 0 || !load_slot(best, &h)) return 0;
-
-    memcpy(fs, table, TABLE_BYTES);
+        if (best < 0 || !load_slot(best, &h, files)) return 0;
+        memcpy(fs, table, files * sizeof(File));
+        /* un disco vecchio si riscrive prima nella seconda copia, che sta
+           oltre la vecchia tabella: un'interruzione non perde nulla */
+        if (files == FS_OLD_FILES) best = 0;
+    }
     for (i = 0; i < FS_FILES; i++) {        /* non fidarsi del contenuto */
         fs[i].name[FS_NAME - 1] = 0;
         fs[i].data[FS_SIZE - 1] = 0;

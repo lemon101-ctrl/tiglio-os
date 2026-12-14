@@ -9,7 +9,7 @@
 #define FRAME_QWORDS 22            /* 15 registri, vettore, errore, 5 di iretq */
 
 /* posizioni nel frame salvato da isr.asm */
-enum { R_RSI = 10, R_RDI = 9, R_RAX = 14, R_VECTOR = 15, R_RIP = 17, R_CS = 18 };
+enum { R_R8 = 7, R_RCX = 12, R_RDX = 11, R_RSI = 10, R_RDI = 9, R_RAX = 14, R_VECTOR = 15, R_RIP = 17, R_CS = 18 };
 
 Task tasks[MAX_TASKS];
 static int current;
@@ -19,6 +19,8 @@ static int started;
 #define MESSAGES 16
 static char messages[MESSAGES][64];
 static volatile u32 msg_head, msg_tail;
+
+static int queue_full(void) { return (msg_head + 1) % MESSAGES == msg_tail; }
 
 static void post(const char *text)
 {
@@ -141,12 +143,12 @@ void task_reap(void)
         if (tasks[id].used == TASK_DEAD) release(id);
 }
 
-static void end_current(const char *why, u64 number)
+static void end_current(const char *why, u64 number, int show)
 {
     char out[64], num[24];
     str_copy(out, tasks[current].name, 12);
     str_copy(out + str_len(out), why, 40);
-    if (number) {
+    if (show) {
         str_num(num, number, 1);
         str_copy(out + str_len(out), num, 8);
     }
@@ -158,7 +160,7 @@ static void end_current(const char *why, u64 number)
 u64 task_fault(u64 sp)
 {
     u64 *r = (u64 *)(sp + FRAME_AREA);
-    end_current(" fermato: eccezione CPU ", r[R_VECTOR]);
+    end_current(T(" fermato: eccezione CPU ", " stopped: CPU exception "), r[R_VECTOR], 1);
     return task_schedule(sp);
 }
 
@@ -169,15 +171,33 @@ u64 task_syscall(u64 sp)
 
     if (!tasks[current].user_mem) return sp;
     if (r[R_RAX] == 0) {
-        end_current(" ha finito", 0);
+        end_current(T(" ha finito", " finished"), 0, 0);
         return task_schedule(sp);
+    }
+    if ((r[R_RAX] == 1 || r[R_RAX] == 2) && queue_full()) {
+        r[R_RIP] -= 2;                  /* ripete int 80h al prossimo turno */
+        return task_schedule(sp);
+    }
+    if (r[R_RAX] == 2) {                /* stampa un numero */
+        char num[24];
+        long long v = (long long)r[R_RDI];
+        if (v < 0) { num[0] = '-'; str_num(num + 1, 0 - (u64)v, 1); }
+        else str_num(num, (u64)v, 1);
+        post(num);
+        return sp;
+    }
+    if (r[R_RAX] == 3) {                /* rettangolo sul disegno */
+        long long color = (long long)r[R_R8];
+        if (color >= 1 && color <= 6)
+            app_rect(r[R_RDI], r[R_RSI], r[R_RDX], r[R_RCX], (int)color - 1);
+        return sp;
     }
     if (r[R_RAX] == 1) {
         char text[61];
         u64 i;
         /* il puntatore deve stare tutto nelle pagine del programma */
         if (len > 60 || ptr < USER_BASE || ptr > USER_BASE + 2 * 4096 - len) {
-            post("Kernel: richiesta di stampa rifiutata");
+            post(T("Kernel: richiesta di stampa rifiutata", "Kernel: print request refused"));
             r[R_RAX] = (u64)-1;
             return sp;
         }

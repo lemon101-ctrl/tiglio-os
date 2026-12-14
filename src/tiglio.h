@@ -45,7 +45,8 @@ extern int screen_w, screen_h;
 
 /* --- interrupt e input --- */
 enum { EV_NONE, EV_KEY, EV_F1, EV_F2, EV_F3, EV_F4, EV_F5, EV_F6, EV_TAB, EV_ESC,
-       EV_COPY, EV_CUT, EV_PASTE };
+       EV_COPY, EV_CUT, EV_PASTE,
+       EV_F7, EV_UP, EV_DOWN };
 typedef struct { int type; char ch; } KeyEvent;
 void interrupts_init(void);
 int  input_key(KeyEvent *out);
@@ -53,7 +54,8 @@ extern volatile u64 ticks;              /* 100 al secondo */
 extern volatile int mouse_x, mouse_y, mouse_buttons;
 
 /* --- file system in RAM --- */
-#define FS_FILES 16
+#define FS_FILES 64
+#define FS_OLD_FILES 16          /* tabella dei dischi fino alla 0.7 */
 #define FS_NAME  24
 #define FS_SIZE  2048
 typedef struct { int used; char name[FS_NAME]; int len; char data[FS_SIZE]; } File;
@@ -136,6 +138,29 @@ void net_ping(const char *target);
 int  net_present(void);
 u32  net_ip(void);
 void net_format_ip(char *out, u32 ip);
+
+void net_send_tcp(u32 dst, const u8 *segment, int len);
+int  net_parse_ip(const char *s, u32 *out);
+void net_dns_start(const char *name);
+int  net_dns_result(u32 *ip);       /* 1 trovato, -1 fallito, 0 in attesa */
+
+/* --- browser --- */
+#define WEB_COLS 54
+#define WEB_ROWS 28
+void web_receive(u32 from, const u8 *segment, int len);
+void web_poll(void);
+void web_open(const char *text);
+void web_key(int type, char c);
+void web_draw(int x, int y);
+
+/* --- formato .tig --- */
+int  tig_build(const char *source, char *out);      /* lunghezza, 0 se errore */
+void tig_run(const char *name, const char *data, int len);
+
+/* --- lingua --- */
+extern int lang_it;                     /* 1 italiano, 0 inglese */
+#define T(it, en) (lang_it ? (it) : (en))
+const char *semi_canon(const char *word);   /* parole inglesi di Semi -> italiane */
 
 /* --- stringhe --- */
 int  str_len(const char *s);

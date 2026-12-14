@@ -3,7 +3,7 @@
    SPDX-License-Identifier: MIT */
 #include "tiglio.h"
 
-static const char *icons[6][12] = {
+static const char *icons[7][12] = {
     {"kkkkkkkkkkkk", "kssssssssssk", "kkkkkkkkkkkk", "kkkkkkkkkkkk", "kkgkkkkkkkkk", "kkkgkkkkkkkk",
      "kkkkgkkkkkkk", "kkkgkkkkkkkk", "kkgkkggggkkk", "kkkkkkkkkkkk", "kkkkkkkkkkkk", "kkkkkkkkkkkk"},
     {"..wwwwwwww..", "..wwwwwwwww.", "..wkkkkkwww.", "..wwwwwwwww.", "..wkkkkkkkw.", "..wwwwwwwww.",
@@ -15,7 +15,9 @@ static const char *icons[6][12] = {
     {"............", ".yyyy.......", "yyyyyy......", "yyyyyyyyyyyy", "ywwwwwwwwwwy", "yyyyyyyyyyyy",
      "yyyyyyyyyyyy", "yyyyyyyyyyyy", "yyyyyyyyyyyy", "yyyyyyyyyyyy", "yyyyyyyyyyyy", "............"},
     {".....ss.....", ".ss..ss..ss.", ".sssssssssss", "..ssssssss..", "..sss..sss..", "sss......sss",
-     "sss......sss", "..sss..sss..", "..ssssssss..", ".sssssssssss", ".ss..ss..ss.", ".....ss....."}
+     "sss......sss", "..sss..sss..", "..ssssssss..", ".sssssssssss", ".ss..ss..ss.", ".....ss....."},
+    {"....bbbb....", "..bbgbbbbb..", ".bgggbbwbbb.", ".ggggbbwbbb.", "bwgggwwwwwww", "bbbggbbwbbbb",
+     "bbbbgbbwgbbb", "wwwwwwwwgggw", ".bbbbbbwggb.", ".bbbbbbwgbb.", "..bbbbbbbb..", "....bbbb...."}
 };
 
 void icon_draw(int id, int x, int y, int scale)

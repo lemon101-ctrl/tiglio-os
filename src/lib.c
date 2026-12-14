@@ -4,6 +4,7 @@
 #pragma function(memset, memcpy)
 
 File fs[FS_FILES];
+int lang_it = 0;
 
 void *memset(void *d, int c, unsigned __int64 n)
 {

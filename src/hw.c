@@ -69,6 +69,8 @@ static void keyboard(u8 code)
     if (code == 0xE0) { extended = 1; return; }
     if (extended) {
         extended = 0;
+        if (code == 0x48 || code == 0x49) push_key(EV_UP, 0);       /* frecce, PagSu */
+        if (code == 0x50 || code == 0x51) push_key(EV_DOWN, 0);
         if ((code & 0x7F) == 0x38) altgr = !(code & 0x80);
         if ((code & 0x7F) == 0x1D && !altgr) ctrl = !(code & 0x80);
         return;
@@ -83,6 +85,7 @@ static void keyboard(u8 code)
         if (code == 0x2F) push_key(EV_PASTE, 0);
         return;
     }
+    if (code == 0x41) { push_key(EV_F7, 0); return; }
     if (code >= 0x3B && code <= 0x40) { push_key(EV_F1 + (code - 0x3B), 0); return; }
     if (layout_it && code == 0x56) { push_key(EV_KEY, shift ? '>' : '<'); return; }
     if (code >= 58) return;
