@@ -17,7 +17,7 @@ volatile int mouse_x, mouse_y, mouse_buttons;
 
 static volatile KeyEvent queue[64];
 static volatile u32 q_head, q_tail;
-static int shift, extended;
+static int shift, ctrl, extended;
 static u8 packet[3];
 static int packet_n;
 
@@ -70,12 +70,20 @@ static void keyboard(u8 code)
     if (extended) {
         extended = 0;
         if ((code & 0x7F) == 0x38) altgr = !(code & 0x80);
+        if ((code & 0x7F) == 0x1D && !altgr) ctrl = !(code & 0x80);
         return;
     }
     if (code == 0x2A || code == 0x36) { shift = 1; return; }
     if (code == 0xAA || code == 0xB6) { shift = 0; return; }
+    if (code == 0x1D || code == 0x9D) { ctrl = code == 0x1D; return; }
     if (code & 0x80) return;
-    if (code >= 0x3B && code <= 0x3E) { push_key(EV_F1 + (code - 0x3B), 0); return; }
+    if (ctrl && !altgr) {                           /* C, X, V */
+        if (code == 0x2E) push_key(EV_COPY, 0);
+        if (code == 0x2D) push_key(EV_CUT, 0);
+        if (code == 0x2F) push_key(EV_PASTE, 0);
+        return;
+    }
+    if (code >= 0x3B && code <= 0x40) { push_key(EV_F1 + (code - 0x3B), 0); return; }
     if (layout_it && code == 0x56) { push_key(EV_KEY, shift ? '>' : '<'); return; }
     if (code >= 58) return;
     if (layout_it && altgr) c = altgr_char(code);

@@ -5,13 +5,14 @@ A tiny operating system written from scratch, for learning and for fun.
 
 ![Tiglio OS](docs/screenshot.png)
 
-**Status: early prototype (0.5).** It runs in a virtual machine.
+**Status: early prototype (0.6).** It runs in a virtual machine.
 
 ## What it does
 
 - Own UEFI bootloader and x86-64 kernel, with no third-party code
 - Interrupts, timer, PS/2 keyboard and mouse
-- Desktop with movable windows and a taskbar
+- Desktop and taskbar with icons, movable windows
+- File manager (open, run, copy, paste, delete), Settings, Ctrl+C/X/V in the editor
 - Terminal, notes and paint apps
 - File system saved to a dedicated ATA data disk, surviving power-off
 - A disk that contains unknown data is left untouched (files stay in RAM)
@@ -47,3 +48,5 @@ The keyboard layout is Italian by default.
 ## License
 
 MIT
+
+See [the roadmap](docs/ROADMAP.md).

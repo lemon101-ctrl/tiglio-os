@@ -41,7 +41,8 @@ void gfx_flip(void);
 extern int screen_w, screen_h;
 
 /* --- interrupt e input --- */
-enum { EV_NONE, EV_KEY, EV_F1, EV_F2, EV_F3, EV_F4, EV_TAB, EV_ESC };
+enum { EV_NONE, EV_KEY, EV_F1, EV_F2, EV_F3, EV_F4, EV_F5, EV_F6, EV_TAB, EV_ESC,
+       EV_COPY, EV_CUT, EV_PASTE };
 typedef struct { int type; char ch; } KeyEvent;
 void interrupts_init(void);
 int  input_key(KeyEvent *out);
@@ -111,6 +112,8 @@ int  semi_active(void);
 void app_print(const char *text);                                   /* nel terminale */
 void app_rect(long long x, long long y, long long w, long long h, int color);  /* sul disegno */
 extern int layout_it;       /* 1 = tastiera italiana */
+
+void icon_draw(int id, int x, int y, int scale);   /* 12x12 punti */
 
 /* --- stringhe --- */
 int  str_len(const char *s);

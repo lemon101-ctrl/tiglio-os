@@ -1,7 +1,7 @@
 /* Desktop, finestre e applicazioni. SPDX-License-Identifier: MIT */
 #include "tiglio.h"
 
-#define APPS 4
+#define APPS 6
 #define BAR  36
 #define HEAD 28
 #define COLS 60
@@ -10,16 +10,18 @@
 #define CH   60
 #define CELL 6
 
-enum { TERM, NOTES, PAINT, ABOUT };
+enum { TERM, NOTES, PAINT, ABOUT, FILES, SETTINGS };
 
 typedef struct { const char *title; int x, y, w, h, open; } Window;
 static Window win[APPS] = {
-    {"Terminale", 40, 40, 6 * 2 * COLS / 1 + 20, ROWS * 18 + HEAD + 16, 1},
+    {"Terminale", 140, 40, 6 * 2 * COLS / 1 + 20, ROWS * 18 + HEAD + 16, 1},
     {"Note",      180, 120, 500, 340, 0},
     {"Disegno",   672, 190,CW * CELL + 16, CH * CELL + HEAD + 44, 0},
-    {"Info",      260, 180, 470, 220, 0}
+    {"Info",      260, 180, 470, 220, 0},
+    {"File",      300, 100, 520, 420, 0},
+    {"Impostazioni", 360, 160, 460, 270, 0}
 };
-static int order[APPS] = {ABOUT, PAINT, NOTES, TERM};   /* l'ultima e' davanti */
+static int order[APPS] = {SETTINGS, FILES, ABOUT, PAINT, NOTES, TERM};   /* l'ultima e' davanti */
 
 static void print(const char *s);
 static char screen[ROWS][COLS + 1];
@@ -228,6 +230,7 @@ static const char guide[] =
     "=== GUIDA DI TIGLIO OS ===\n"
     "Scrivi un comando e premi Invio.\n"
     "FINESTRE  F1 terminale F2 note F3 disegno F4 info\n"
+    "          F5 file F6 impostazioni. Ctrl+C X V nelle note\n"
     "          Tab cambia, Esc chiude. Col mouse trascini.\n"
     "FILE      ls  cat NOME  write NOME testo  rm NOME\n"
     "          edit NOME apre il file nelle Note (F1 torni)\n"
@@ -404,13 +407,123 @@ static void run(char *cmd)
     }
 }
 
+/* ---------- File e Impostazioni ---------- */
+
+static int selected, confirm_delete = -1, wallpaper;
+static File clip;                   /* file copiato */
+static int clip_full;
+static char text_clip[FS_SIZE];     /* testo copiato nell'editor */
+static const char *app_names[APPS] = {"Terminale", "Note", "Disegno", "Info", "File", "Impostazioni"};
+
+static void save_settings(void)
+{
+    File *f = fs_create("impostazioni.txt");
+    if (!f) return;
+    f->data[0] = layout_it ? 'i' : 'u';
+    f->data[1] = (char)('0' + wallpaper);
+    f->data[2] = 0;
+    f->len = 2;
+    save();
+}
+
+static void load_settings(void)
+{
+    File *f = fs_find("impostazioni.txt");
+    if (!f || f->len < 2) return;
+    layout_it = f->data[0] != 'u';
+    if (f->data[1] >= '0' && f->data[1] <= '3') wallpaper = f->data[1] - '0';
+}
+
+/* Il file alla riga n dell'elenco, oppure 0. */
+static File *nth_file(int n)
+{
+    int i;
+    for (i = 0; i < FS_FILES; i++)
+        if (fs[i].used && n-- == 0) return &fs[i];
+    return 0;
+}
+
+static void paste_file(void)
+{
+    char name[FS_NAME];
+    int n;
+    File *f;
+    if (!clip_full) return;
+    str_copy(name, clip.name, FS_NAME);
+    for (n = 1; fs_find(name) && n < 10; n++) {     /* nome libero: copia1-... */
+        str_copy(name, "copia", 6);
+        str_num(name + 5, n, 1);
+        str_copy(name + str_len(name), "-", 2);
+        str_copy(name + str_len(name), clip.name, FS_NAME - str_len(name));
+    }
+    if (fs_find(name)) return;
+    f = fs_create(name);
+    if (!f) return;                                  /* disco pieno */
+    memcpy(f->data, clip.data, FS_SIZE);
+    f->len = clip.len;
+    save();
+}
+
+static void files_action(char action)
+{
+    File *f = nth_file(selected);
+    if (action != 'd') confirm_delete = -1;
+    if (action == 'w' && selected > 0) selected--;
+    else if (action == 's' && nth_file(selected + 1)) selected++;
+    else if (action == 'v') paste_file();
+    else if (!f) return;
+    else if (action == '\n') {
+        str_copy(editing, f->name, FS_NAME);
+        win[NOTES].title = editing;
+        bring_front(NOTES);
+    } else if (action == 'r') {
+        run_file(f->name);
+    } else if (action == 'c') {
+        memcpy(&clip, f, sizeof(clip));
+        clip_full = 1;
+    } else if (action == 'd') {
+        if (confirm_delete != selected) { confirm_delete = selected; return; }
+        f->used = 0;                                 /* seconda pressione: elimina */
+        confirm_delete = -1;
+        if (selected && !nth_file(selected)) selected--;
+        save();
+    }
+}
+
+static const char *file_buttons[5] = {"Apri", "Avvia", "Copia", "Incolla", "Elimina"};
+static const char file_keys[5] = {'\n', 'r', 'c', 'v', 'd'};
+
+static void settings_action(char action)
+{
+    if (action == 't') layout_it = !layout_it;
+    else if (action == 's') wallpaper = (wallpaper + 1) % 4;
+    else return;
+    save_settings();
+}
+
+/* Copia, taglia e incolla tutto il testo del file aperto. */
+static void text_action(int type)
+{
+    File *f = fs_create(editing);
+    int n;
+    if (!f) return;
+    if (type == EV_COPY || type == EV_CUT) {
+        str_copy(text_clip, f->data, FS_SIZE);
+        if (type == EV_CUT) { f->len = 0; f->data[0] = 0; }
+    } else {
+        for (n = 0; text_clip[n] && f->len < FS_SIZE - 1; n++) f->data[f->len++] = text_clip[n];
+        f->data[f->len] = 0;
+    }
+    note_changed = ticks ? ticks : 1;
+}
+
 /* ---------- input ---------- */
 
 static void key_event(KeyEvent *e)
 {
     int top = order[APPS - 1];
 
-    if (e->type >= EV_F1 && e->type <= EV_F4) { bring_front(e->type - EV_F1); return; }
+    if (e->type >= EV_F1 && e->type <= EV_F6) { bring_front(e->type - EV_F1); return; }
     if (e->type == EV_TAB) {
         int i;
         for (i = 0; i < APPS; i++)
@@ -419,6 +532,7 @@ static void key_event(KeyEvent *e)
     }
     if (!win[top].open) return;
     if (e->type == EV_ESC) { close_window(top); return; }
+    if (e->type >= EV_COPY) { if (top == NOTES) text_action(e->type); return; }
 
     if (top == TERM) {
         if (e->ch == '\n') {
@@ -443,6 +557,10 @@ static void key_event(KeyEvent *e)
         note_changed = ticks ? ticks : 1;
         if (e->ch == '\b') { if (f->len) f->data[--f->len] = 0; }
         else if (f->len < FS_SIZE - 1) { f->data[f->len++] = e->ch; f->data[f->len] = 0; }
+    } else if (top == FILES) {
+        files_action(e->ch);
+    } else if (top == SETTINGS) {
+        settings_action(e->ch);
     } else if (top == PAINT) {
         if (e->ch >= '1' && e->ch <= '6') brush = e->ch - '1';
         if (e->ch == 'c') memset(canvas, 0, sizeof(canvas));
@@ -462,20 +580,33 @@ static void mouse_update(void)
     if (down && !was_down) {
         if (mouse_y >= screen_h - BAR) {
             for (i = 0; i < APPS; i++)
-                if (inside(8 + i * 130, screen_h - BAR, 122, BAR)) bring_front(i);
+                if (inside(8 + i * 48, screen_h - BAR, 44, BAR)) bring_front(i);
         } else {
+            int hit = 0;
             for (i = APPS - 1; i >= 0; i--) {
                 Window *w = &win[order[i]];
                 int id = order[i];
                 if (!w->open || !inside(w->x, w->y, w->w, w->h)) continue;
+                hit = 1;
                 bring_front(id);
                 if (inside(w->x + w->w - HEAD, w->y, HEAD, HEAD)) close_window(id);
                 else if (mouse_y < w->y + HEAD) { drag = id; dx = mouse_x - w->x; dy = mouse_y - w->y; }
-                else if (id == PAINT)
+                else if (id == FILES) {
+                    int row = (mouse_y - w->y - HEAD - 8) / 18;
+                    if (mouse_y >= w->y + HEAD + 8 && row < 16 && nth_file(row)) { selected = row; confirm_delete = -1; }
+                    for (i = 0; i < 5; i++)
+                        if (inside(w->x + 8 + i * 102, w->y + w->h - 36, 96, 28)) files_action(file_keys[i]);
+                } else if (id == SETTINGS) {
+                    if (inside(w->x + 16, w->y + HEAD + 16, w->w - 32, 30)) settings_action('t');
+                    if (inside(w->x + 16, w->y + HEAD + 56, w->w - 32, 30)) settings_action('s');
+                } else if (id == PAINT)
                     for (i = 0; i < 6; i++)
                         if (inside(w->x + 8 + i * 30, w->y + HEAD + CH * CELL + 8, 24, 24)) brush = i;
                 break;
             }
+            if (!hit)                               /* icone sul desktop */
+                for (i = 0; i < APPS; i++)
+                    if (inside(20, 20 + i * 90, 80, 72)) bring_front(i);
         }
     }
     if (!down) drag = -1;
@@ -537,8 +668,31 @@ static void draw_window(int id, int active)
             gfx_rect(x + 8 + i * 30, y + CH * CELL + 8, 24, 24, palette[i]);
         }
         gfx_text(x + 200, y + CH * CELL + 14, "1-6 colore, c pulisci", 0x20242b, 2);
+    } else if (id == FILES) {
+        File *f;
+        for (i = 0; i < 16 && (f = nth_file(i)) != 0; i++) {
+            char num[24];
+            if (i == selected) gfx_rect(x + 8, y + 6 + i * 18, w->w - 16, 18, 0xbfe3c9);
+            gfx_text(x + 14, y + 8 + i * 18, f->name, 0x20242b, 2);
+            str_num(num, f->len, 1);
+            gfx_text(x + 390, y + 8 + i * 18, num, 0x6b7a72, 2);
+        }
+        if (confirm_delete >= 0)
+            gfx_text(x + 14, w->y + w->h - 54, "Premi ancora Elimina per confermare", 0xd9483b, 2);
+        for (i = 0; i < 5; i++) {
+            gfx_rect(x + 8 + i * 102, w->y + w->h - 36, 96, 28, 0x3f8f5f);
+            gfx_text(x + 14 + i * 102, w->y + w->h - 29, file_buttons[i], 0xffffff, 2);
+        }
+    } else if (id == SETTINGS) {
+        gfx_rect(x + 16, y + 16, w->w - 32, 30, 0xbfe3c9);
+        gfx_text(x + 24, y + 24, layout_it ? "t  Tastiera: italiana" : "t  Tastiera: americana", 0x20242b, 2);
+        gfx_rect(x + 16, y + 56, w->w - 32, 30, 0xbfe3c9);
+        gfx_text(x + 24, y + 64, "s  Cambia sfondo", 0x20242b, 2);
+        gfx_text(x + 24, y + 110, disk_state == DISK_OK ? "Disco: pronto" : "Disco: solo RAM", 0x20242b, 2);
+        gfx_text(x + 24, y + 134, "Rete: non ancora disponibile", 0x20242b, 2);
+        gfx_text(x + 24, y + 182, "Le scelte vengono salvate.", 0x6b7a72, 2);
     } else {
-        gfx_text(x + 20, y + 20, "Tiglio OS 0.5", 0x2f6f48, 4);
+        gfx_text(x + 20, y + 20, "Tiglio OS 0.6", 0x2f6f48, 4);
         gfx_text(x + 20, y + 72, "Un sistema operativo da zero.", 0x20242b, 2);
         gfx_text(x + 20, y + 100, "Open source, licenza MIT.", 0x20242b, 2);
         gfx_text(x + 20, y + 128, "Nessun account, nessuna raccolta", 0x20242b, 2);
@@ -552,20 +706,27 @@ static void draw(void)
         "X", "XX", "X.X", "X..X", "X...X", "X....X", "X.....X",
         "X......X", "X...XXXXX", "X..X", "X.X", "XX"
     };
+    static const u8 base[4][3] = {{20, 74, 64}, {24, 44, 92}, {70, 34, 82}, {40, 42, 48}};
     char t[8];
     int i, j;
 
     for (i = 0; i < screen_h; i += 8)        /* sfondo sfumato */
-        gfx_rect(0, i, screen_w, 8, ((u32)(20 + i / 24) << 16) | ((u32)(74 + i / 14) << 8) | (64 + i / 20));
+        gfx_rect(0, i, screen_w, 8, ((u32)(base[wallpaper][0] + i / 24) << 16) | ((u32)(base[wallpaper][1] + i / 14) << 8) |
+                 (base[wallpaper][2] + i / 20));
     gfx_text(screen_w - 200, 24, "Tiglio OS", 0xbfe3c9, 3);
+
+    for (i = 0; i < APPS; i++) {                /* icone sul desktop */
+        icon_draw(i, 36, 20 + i * 90, 4);
+        gfx_text(60 - str_len(app_names[i]) * 3, 74 + i * 90, app_names[i], 0xffffff, 1);
+    }
 
     for (i = 0; i < APPS; i++)
         if (win[order[i]].open) draw_window(order[i], i == APPS - 1);
 
     gfx_rect(0, screen_h - BAR, screen_w, BAR, 0x10201c);
     for (i = 0; i < APPS; i++) {
-        gfx_rect(8 + i * 130, screen_h - BAR + 4, 122, BAR - 8, win[i].open ? 0x3f8f5f : 0x2a3b35);
-        gfx_text(16 + i * 130, screen_h - BAR + 11, win[i].title, 0xffffff, 2);
+        gfx_rect(8 + i * 48, screen_h - BAR + 3, 44, BAR - 6, win[i].open ? 0x3f8f5f : 0x2a3b35);
+        icon_draw(i, 18 + i * 48, screen_h - BAR + 6, 2);
     }
     clock_text(t);
     gfx_text(screen_w - 76, screen_h - BAR + 11, t, 0xffffff, 2);
@@ -587,7 +748,7 @@ void kernel_main(BootInfo *bi)
     mouse_x = screen_w / 2;
     mouse_y = screen_h / 2;
 
-    print("Benvenuto in Tiglio OS 0.5");
+    print("Benvenuto in Tiglio OS 0.6");
     print("Scrivi help per i comandi");
 
     if (!disk_init()) {             /* primo avvio o nessun disco */
@@ -598,6 +759,7 @@ void kernel_main(BootInfo *bi)
     }
     print(disk_text());
     create_guide();
+    load_settings();
     print("Scrivi guida per imparare a usare Tiglio");
 
     mem_init(bi->heap_base, bi->heap_size);
