@@ -1,0 +1,371 @@
+/* Desktop, finestre e applicazioni. SPDX-License-Identifier: MIT */
+#include "tiglio.h"
+
+#define APPS 4
+#define BAR  36
+#define HEAD 28
+#define COLS 60
+#define ROWS 24
+#define CW   96
+#define CH   60
+#define CELL 6
+
+enum { TERM, NOTES, PAINT, ABOUT };
+
+typedef struct { const char *title; int x, y, w, h, open; } Window;
+static Window win[APPS] = {
+    {"Terminale", 40, 40, 6 * 2 * COLS / 1 + 20, ROWS * 18 + HEAD + 16, 1},
+    {"Note",      180, 120, 500, 340, 0},
+    {"Disegno",   120, 90, CW * CELL + 16, CH * CELL + HEAD + 44, 0},
+    {"Info",      260, 180, 470, 220, 0}
+};
+static int order[APPS] = {ABOUT, PAINT, NOTES, TERM};   /* l'ultima e' davanti */
+
+static char screen[ROWS][COLS + 1];
+static int rows_used;
+static char line[COLS - 2];
+static int line_len;
+static u8 canvas[CH][CW];
+static const u32 palette[6] = {0xffffff, 0x20242b, 0xd9483b, 0x2e9e5b, 0x2f6fd0, 0xf0b429};
+static int brush = 1;
+static BootInfo *boot;
+
+/* ---------- terminale ---------- */
+
+static void print(const char *s)
+{
+    int n;
+    do {
+        if (rows_used == ROWS - 1) {
+            memcpy(screen[0], screen[1], sizeof(screen) - sizeof(screen[0]));
+            rows_used--;
+        }
+        for (n = 0; n < COLS && *s && *s != '\n'; n++) screen[rows_used][n] = *s++;
+        screen[rows_used][n] = 0;
+        rows_used++;
+        if (*s == '\n') s++;
+    } while (*s);
+}
+
+static void print_value(const char *label, u64 value, const char *unit)
+{
+    char out[COLS + 1], num[24];
+    int n;
+    str_copy(out, label, 30);
+    n = str_len(out);
+    str_num(num, value, 1);
+    str_copy(out + n, num, 24);
+    n = str_len(out);
+    str_copy(out + n, unit, 12);
+    print(out);
+}
+
+static u8 cmos(u8 reg) { __outbyte(0x70, reg); return __inbyte(0x71); }
+
+static void clock_text(char *out)    /* ora dell'orologio CMOS */
+{
+    u8 h, m, b;
+    int n = 100000;
+    while (n-- && (cmos(0x0A) & 0x80)) ;
+    h = cmos(4); m = cmos(2); b = cmos(0x0B);
+    if (!(b & 4)) {                  /* BCD */
+        m = (u8)((m & 15) + (m >> 4) * 10);
+        h = (u8)((h & 15) + ((h & 0x70) >> 4) * 10) | (h & 0x80);
+    }
+    str_num(out, h & 0x7f, 2);
+    out[2] = ':';
+    str_num(out + 3, m, 2);
+}
+
+static void bring_front(int id)
+{
+    int i, j = 0;
+    for (i = 0; i < APPS; i++) if (order[i] != id) order[j++] = order[i];
+    order[APPS - 1] = id;
+    win[id].open = 1;
+}
+
+static void close_window(int id)
+{
+    int i;
+    win[id].open = 0;
+    for (i = APPS - 1; i > 0; i--) order[i] = order[i - 1];  /* in fondo */
+    order[0] = id;
+}
+
+/* 0 = riavvio, 2 = spegnimento. Prima le porte hardware, poi il firmware:
+   in VirtualBox la chiamata UEFI non ritorna. */
+static void reset(int type)
+{
+    volatile int wait;
+    _disable();
+    if (type == 2) {
+        __outword(0x4004, 0x3400);      /* VirtualBox */
+        __outword(0x0604, 0x2000);      /* QEMU */
+    } else {
+        __outbyte(0x64, 0xFE);          /* controller tastiera: reset CPU */
+    }
+    for (wait = 0; wait < 100000000; wait++) ;
+    ((void (*)(int, u64, u64, void *))boot->reset_system)(type, 0, 0, 0);
+    _enable();
+}
+
+static void run(char *cmd)
+{
+    char *arg = cmd, *rest;
+    File *f;
+    int i;
+
+    while (*arg && *arg != ' ') arg++;
+    if (*arg) *arg++ = 0;
+    while (*arg == ' ') arg++;
+    rest = arg;
+    while (*rest && *rest != ' ') rest++;
+
+    if (!*cmd) return;
+    if (str_eq(cmd, "help")) {
+        print("help  clear  about  echo  time  uptime  mem");
+        print("ls  cat FILE  write FILE TESTO  rm FILE");
+        print("open notes|paint|about   reboot  shutdown");
+        print("F1 terminale  F2 note  F3 disegno  F4 info  Esc chiudi");
+    } else if (str_eq(cmd, "clear")) {
+        rows_used = 0;
+    } else if (str_eq(cmd, "about")) {
+        bring_front(ABOUT);
+    } else if (str_eq(cmd, "echo")) {
+        print(arg);
+    } else if (str_eq(cmd, "time")) {
+        char t[8];
+        clock_text(t);
+        print(t);
+    } else if (str_eq(cmd, "uptime")) {
+        print_value("Acceso da ", ticks / 100, " secondi");
+    } else if (str_eq(cmd, "mem")) {
+        print_value("RAM rilevata: ", boot->ram_bytes / (1024 * 1024), " MB");
+    } else if (str_eq(cmd, "ls")) {
+        for (i = 0; i < FS_FILES; i++)
+            if (fs[i].used) {
+                char label[FS_NAME + 4];
+                str_copy(label, fs[i].name, FS_NAME);
+                str_copy(label + str_len(label), "  ", 3);
+                print_value(label, fs[i].len, " byte");
+            }
+    } else if (str_eq(cmd, "cat")) {
+        f = fs_find(arg);
+        if (f) print(f->data); else print("File non trovato");
+    } else if (str_eq(cmd, "write")) {
+        if (*rest) *rest++ = 0;
+        f = *arg ? fs_create(arg) : 0;
+        if (!f) { print("Uso: write FILE TESTO (massimo 16 file)"); return; }
+        str_copy(f->data, rest, FS_SIZE);
+        f->len = str_len(f->data);
+        print("Salvato in RAM");
+    } else if (str_eq(cmd, "rm")) {
+        f = fs_find(arg);
+        if (f) f->used = 0; else print("File non trovato");
+    } else if (str_eq(cmd, "open")) {
+        if (str_eq(arg, "notes")) bring_front(NOTES);
+        else if (str_eq(arg, "paint")) bring_front(PAINT);
+        else if (str_eq(arg, "about")) bring_front(ABOUT);
+        else print("App: notes, paint, about");
+    } else if (str_eq(cmd, "reboot")) {
+        reset(0);
+    } else if (str_eq(cmd, "shutdown")) {
+        reset(2);
+    } else {
+        print("Comando sconosciuto. Scrivi help");
+    }
+}
+
+/* ---------- input ---------- */
+
+static void key_event(KeyEvent *e)
+{
+    int top = order[APPS - 1];
+
+    if (e->type >= EV_F1 && e->type <= EV_F4) { bring_front(e->type - EV_F1); return; }
+    if (e->type == EV_TAB) {
+        int i;
+        for (i = 0; i < APPS; i++)
+            if (win[order[i]].open) { bring_front(order[i]); break; }
+        return;
+    }
+    if (!win[top].open) return;
+    if (e->type == EV_ESC) { close_window(top); return; }
+
+    if (top == TERM) {
+        if (e->ch == '\n') {
+            char echo[COLS + 1] = "> ";
+            char cmd[COLS];
+            line[line_len] = 0;
+            str_copy(echo + 2, line, COLS - 2);
+            print(echo);
+            str_copy(cmd, line, COLS);
+            line_len = 0;
+            line[0] = 0;
+            run(cmd);
+        } else if (e->ch == '\b') {
+            if (line_len) line[--line_len] = 0;
+        } else if (line_len < COLS - 3) {
+            line[line_len++] = e->ch;
+            line[line_len] = 0;
+        }
+    } else if (top == NOTES) {
+        File *f = fs_create("note.txt");
+        if (!f) return;
+        if (e->ch == '\b') { if (f->len) f->data[--f->len] = 0; }
+        else if (f->len < 600) { f->data[f->len++] = e->ch; f->data[f->len] = 0; }
+    } else if (top == PAINT) {
+        if (e->ch >= '1' && e->ch <= '6') brush = e->ch - '1';
+        if (e->ch == 'c') memset(canvas, 0, sizeof(canvas));
+    }
+}
+
+static int inside(int x, int y, int w, int h)
+{
+    return mouse_x >= x && mouse_x < x + w && mouse_y >= y && mouse_y < y + h;
+}
+
+static void mouse_update(void)
+{
+    static int was_down, drag = -1, dx, dy;
+    int down = mouse_buttons & 1, i;
+
+    if (down && !was_down) {
+        if (mouse_y >= screen_h - BAR) {
+            for (i = 0; i < APPS; i++)
+                if (inside(8 + i * 130, screen_h - BAR, 122, BAR)) bring_front(i);
+        } else {
+            for (i = APPS - 1; i >= 0; i--) {
+                Window *w = &win[order[i]];
+                int id = order[i];
+                if (!w->open || !inside(w->x, w->y, w->w, w->h)) continue;
+                bring_front(id);
+                if (inside(w->x + w->w - HEAD, w->y, HEAD, HEAD)) close_window(id);
+                else if (mouse_y < w->y + HEAD) { drag = id; dx = mouse_x - w->x; dy = mouse_y - w->y; }
+                else if (id == PAINT)
+                    for (i = 0; i < 6; i++)
+                        if (inside(w->x + 8 + i * 30, w->y + HEAD + CH * CELL + 8, 24, 24)) brush = i;
+                break;
+            }
+        }
+    }
+    if (!down) drag = -1;
+    if (drag >= 0) {
+        win[drag].x = mouse_x - dx;
+        win[drag].y = mouse_y - dy;
+        if (win[drag].y < 0) win[drag].y = 0;
+    } else if (down && order[APPS - 1] == PAINT && win[PAINT].open) {
+        int x = mouse_x - win[PAINT].x - 8, y = mouse_y - win[PAINT].y - HEAD;
+        if (x >= 0 && y >= 0 && x < CW * CELL && y < CH * CELL) canvas[y / CELL][x / CELL] = (u8)brush;
+    }
+    was_down = down;
+}
+
+/* ---------- disegno ---------- */
+
+static void draw_window(int id, int active)
+{
+    Window *w = &win[id];
+    int i, j, x = w->x, y = w->y;
+
+    gfx_rect(x + 6, y + 6, w->w, w->h, 0x0c2b25);
+    gfx_rect(x, y, w->w, w->h, id == TERM ? 0x161a20 : 0xf4f1ea);
+    gfx_rect(x, y, w->w, HEAD, active ? 0x3f8f5f : 0x6b7a72);
+    gfx_text(x + 10, y + 7, w->title, 0xffffff, 2);
+    gfx_text(x + w->w - 20, y + 7, "x", 0xffffff, 2);
+    y += HEAD;
+
+    if (id == TERM) {
+        for (i = 0; i < rows_used; i++) gfx_text(x + 10, y + 8 + i * 18, screen[i], 0xd7e3dc, 2);
+        gfx_text(x + 10, y + 8 + rows_used * 18, ">", 0x7fd99a, 2);
+        gfx_text(x + 34, y + 8 + rows_used * 18, line, 0xffffff, 2);
+        if (active && (ticks / 50) % 2 == 0)
+            gfx_rect(x + 34 + line_len * 12, y + 8 + rows_used * 18, 10, 14, 0x7fd99a);
+    } else if (id == NOTES) {
+        File *f = fs_find("note.txt");
+        int cx = 0, cy = 0;
+        for (i = 0; f && i < f->len; i++) {
+            if (f->data[i] == '\n' || cx == 40) { cx = 0; cy++; if (f->data[i] == '\n') continue; }
+            if (cy < 16) gfx_char(x + 10 + cx * 12, y + 10 + cy * 18, f->data[i], 0x20242b, 2);
+            cx++;
+        }
+        if (active && cy < 16) gfx_rect(x + 10 + cx * 12, y + 10 + cy * 18, 2, 14, 0x20242b);
+    } else if (id == PAINT) {
+        gfx_rect(x + 8, y, CW * CELL, CH * CELL, palette[0]);
+        for (j = 0; j < CH; j++)
+            for (i = 0; i < CW; i++)
+                if (canvas[j][i]) gfx_rect(x + 8 + i * CELL, y + j * CELL, CELL, CELL, palette[canvas[j][i]]);
+        for (i = 0; i < 6; i++) {
+            if (i == brush) gfx_rect(x + 6 + i * 30, y + CH * CELL + 6, 28, 28, 0x3f8f5f);
+            gfx_rect(x + 8 + i * 30, y + CH * CELL + 8, 24, 24, palette[i]);
+        }
+        gfx_text(x + 200, y + CH * CELL + 14, "1-6 colore, c pulisci", 0x20242b, 2);
+    } else {
+        gfx_text(x + 20, y + 20, "Tiglio OS 0.1", 0x2f6f48, 4);
+        gfx_text(x + 20, y + 72, "Un sistema operativo da zero.", 0x20242b, 2);
+        gfx_text(x + 20, y + 100, "Open source, licenza MIT.", 0x20242b, 2);
+        gfx_text(x + 20, y + 128, "Nessun account, nessuna raccolta", 0x20242b, 2);
+        gfx_text(x + 20, y + 152, "di dati, nessuna rete.", 0x20242b, 2);
+    }
+}
+
+static void draw(void)
+{
+    static const char *cursor[12] = {
+        "X", "XX", "X.X", "X..X", "X...X", "X....X", "X.....X",
+        "X......X", "X...XXXXX", "X..X", "X.X", "XX"
+    };
+    char t[8];
+    int i, j;
+
+    for (i = 0; i < screen_h; i += 8)        /* sfondo sfumato */
+        gfx_rect(0, i, screen_w, 8, ((u32)(20 + i / 24) << 16) | ((u32)(74 + i / 14) << 8) | (64 + i / 20));
+    gfx_text(screen_w - 200, 24, "Tiglio OS", 0xbfe3c9, 3);
+
+    for (i = 0; i < APPS; i++)
+        if (win[order[i]].open) draw_window(order[i], i == APPS - 1);
+
+    gfx_rect(0, screen_h - BAR, screen_w, BAR, 0x10201c);
+    for (i = 0; i < APPS; i++) {
+        gfx_rect(8 + i * 130, screen_h - BAR + 4, 122, BAR - 8, win[i].open ? 0x3f8f5f : 0x2a3b35);
+        gfx_text(16 + i * 130, screen_h - BAR + 11, win[i].title, 0xffffff, 2);
+    }
+    clock_text(t);
+    gfx_text(screen_w - 76, screen_h - BAR + 11, t, 0xffffff, 2);
+
+    for (j = 0; j < 12; j++)
+        for (i = 0; cursor[j][i]; i++)
+            gfx_rect(mouse_x + i * 2, mouse_y + j * 2, 2, 2, cursor[j][i] == 'X' ? 0 : 0xffffff);
+    gfx_flip();
+}
+
+void kernel_main(BootInfo *bi)
+{
+    KeyEvent e;
+    File *f;
+    u64 last = 0;
+
+    boot = bi;
+    gfx_init(bi);
+    mouse_x = screen_w / 2;
+    mouse_y = screen_h / 2;
+
+    f = fs_create("leggimi.txt");
+    str_copy(f->data, "Benvenuto in Tiglio OS! I file vivono solo in RAM.", FS_SIZE);
+    f->len = str_len(f->data);
+
+    print("Benvenuto in Tiglio OS 0.1");
+    print("Scrivi help per i comandi");
+
+    interrupts_init();
+    for (;;) {
+        while (input_key(&e)) key_event(&e);
+        if (ticks - last >= 3) {             /* circa 33 fotogrammi al secondo */
+            last = ticks;
+            mouse_update();
+            draw();
+        }
+        __halt();
+    }
+}

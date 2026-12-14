@@ -1,0 +1,157 @@
+/* Interrupt, timer, tastiera e mouse PS/2. SPDX-License-Identifier: MIT */
+#include "tiglio.h"
+
+void load_gdt(void);
+extern u64 isr_table[48];
+
+#pragma pack(push, 1)
+typedef struct { u16 lo, sel; u8 ist, flags; u16 mid; u32 hi, zero; } Gate;
+typedef struct { u16 limit; u64 base; } Idtr;
+#pragma pack(pop)
+
+static Gate idt[256];
+volatile u64 ticks;
+volatile int mouse_x, mouse_y, mouse_buttons;
+
+static volatile KeyEvent queue[64];
+static volatile u32 q_head, q_tail;
+static int shift, extended;
+static u8 packet[3];
+static int packet_n;
+
+static void push_key(int type, char ch)
+{
+    u32 next = (q_head + 1) % 64;
+    if (next == q_tail) return;
+    queue[q_head].type = type;
+    queue[q_head].ch = ch;
+    q_head = next;
+}
+
+int input_key(KeyEvent *out)
+{
+    if (q_tail == q_head) return 0;
+    out->type = queue[q_tail].type;
+    out->ch = queue[q_tail].ch;
+    q_tail = (q_tail + 1) % 64;
+    return 1;
+}
+
+/* scancode set 1, disposizione US */
+static const char plain[58] =
+    "\0\0331234567890-=\b\tqwertyuiop[]\n\0asdfghjkl;'`\0\\zxcvbnm,./\0*\0 ";
+static const char upper[58] =
+    "\0\033!@#$%^&*()_+\b\tQWERTYUIOP{}\n\0ASDFGHJKL:\"~\0|ZXCVBNM<>?\0*\0 ";
+
+static void keyboard(u8 code)
+{
+    char c;
+    if (code == 0xE0) { extended = 1; return; }
+    if (extended) { extended = 0; return; }
+    if (code == 0x2A || code == 0x36) { shift = 1; return; }
+    if (code == 0xAA || code == 0xB6) { shift = 0; return; }
+    if (code & 0x80) return;
+    if (code >= 0x3B && code <= 0x3E) { push_key(EV_F1 + (code - 0x3B), 0); return; }
+    if (code >= 58) return;
+    c = shift ? upper[code] : plain[code];
+    if (c == '\t') push_key(EV_TAB, 0);
+    else if (c == 27) push_key(EV_ESC, 0);
+    else if (c) push_key(EV_KEY, c);
+}
+
+static void mouse(u8 byte)
+{
+    int dx, dy, x, y;
+    if (packet_n == 0 && !(byte & 0x08)) return;   /* risincronizza */
+    packet[packet_n++] = byte;
+    if (packet_n < 3) return;
+    packet_n = 0;
+    dx = packet[1] - ((packet[0] & 0x10) ? 256 : 0);
+    dy = packet[2] - ((packet[0] & 0x20) ? 256 : 0);
+    x = mouse_x + dx;
+    y = mouse_y - dy;
+    mouse_x = x < 0 ? 0 : x >= screen_w ? screen_w - 1 : x;
+    mouse_y = y < 0 ? 0 : y >= screen_h ? screen_h - 1 : y;
+    mouse_buttons = packet[0] & 7;
+}
+
+void interrupt_handler(u64 vector)
+{
+    if (vector < 32) {                              /* eccezione: kernel panic */
+        char n[24];
+        str_num(n, vector, 1);
+        gfx_rect(0, 0, screen_w, screen_h, 0x7a1f1f);
+        gfx_text(40, 40, "KERNEL PANIC - eccezione CPU n.", 0xffffff, 2);
+        gfx_text(40, 80, n, 0xffffff, 3);
+        gfx_flip();
+        _disable();
+        for (;;) __halt();
+    }
+    if (vector == 32) ticks++;
+    else if (vector == 33) keyboard(__inbyte(0x60));
+    else if (vector == 44) mouse(__inbyte(0x60));
+    if (vector >= 40) __outbyte(0xA0, 0x20);
+    __outbyte(0x20, 0x20);
+}
+
+static void wait_write(void) { int n = 100000; while (n-- && (__inbyte(0x64) & 2)) ; }
+static void wait_read(void)  { int n = 100000; while (n-- && !(__inbyte(0x64) & 1)) ; }
+
+static void mouse_cmd(u8 cmd)
+{
+    wait_write(); __outbyte(0x64, 0xD4);
+    wait_write(); __outbyte(0x60, cmd);
+    wait_read();  __inbyte(0x60);                   /* ACK */
+}
+
+static void ps2_init(void)
+{
+    u8 config;
+    int n = 64;
+    while (n-- && (__inbyte(0x64) & 1)) __inbyte(0x60);
+    wait_write(); __outbyte(0x64, 0xA8);            /* abilita porta mouse */
+    wait_write(); __outbyte(0x64, 0x20);
+    wait_read();  config = __inbyte(0x60);
+    config = (u8)((config | 0x43) & ~0x30);         /* IRQ1, IRQ12, traduzione */
+    wait_write(); __outbyte(0x64, 0x60);
+    wait_write(); __outbyte(0x60, config);
+    mouse_cmd(0xF6);
+    mouse_cmd(0xF4);
+}
+
+void interrupts_init(void)
+{
+    Idtr idtr;
+    int i;
+
+    _disable();
+    load_gdt();
+    for (i = 0; i < 48; i++) {
+        u64 a = isr_table[i];
+        idt[i].lo = (u16)a;
+        idt[i].sel = 0x08;
+        idt[i].flags = 0x8E;
+        idt[i].mid = (u16)(a >> 16);
+        idt[i].hi = (u32)(a >> 32);
+    }
+    idtr.limit = sizeof(idt) - 1;
+    idtr.base = (u64)idt;
+    __lidt(&idtr);
+
+    /* spegne l'APIC locale: si usa il PIC classico */
+    __writemsr(0x1B, __readmsr(0x1B) & ~(1ULL << 11));
+
+    __outbyte(0x20, 0x11); __outbyte(0xA0, 0x11);
+    __outbyte(0x21, 32);   __outbyte(0xA1, 40);
+    __outbyte(0x21, 4);    __outbyte(0xA1, 2);
+    __outbyte(0x21, 1);    __outbyte(0xA1, 1);
+
+    __outbyte(0x43, 0x36);                          /* PIT a 100 Hz */
+    __outbyte(0x40, 11932 & 0xFF);
+    __outbyte(0x40, 11932 >> 8);
+
+    ps2_init();
+    __outbyte(0x21, 0xF8);                          /* IRQ0, 1, 2 */
+    __outbyte(0xA1, 0xEF);                          /* IRQ12 */
+    _enable();
+}

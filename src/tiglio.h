@@ -1,0 +1,64 @@
+/* Tiglio OS - tipi e interfacce comuni. SPDX-License-Identifier: MIT */
+#pragma once
+
+typedef unsigned char      u8;
+typedef unsigned short     u16;
+typedef unsigned int       u32;
+typedef unsigned long long u64;
+
+/* intrinsics MSVC, dichiarati a mano per non dipendere da alcun SDK */
+void __outbyte(unsigned short, unsigned char);
+unsigned char __inbyte(unsigned short);
+void __outword(unsigned short, unsigned short);
+#pragma intrinsic(__outword)
+unsigned __int64 __readmsr(unsigned long);
+void __writemsr(unsigned long, unsigned __int64);
+void __lidt(void *);
+void _enable(void);
+void _disable(void);
+void __halt(void);
+#pragma intrinsic(__outbyte, __inbyte, __readmsr, __writemsr, __lidt, _enable, _disable, __halt)
+
+/* --- dati raccolti dal bootloader --- */
+typedef struct {
+    u32 *fb;
+    u32 width, height, pitch;
+    int rgb;            /* 1 se il framebuffer e' RGB invece di BGR */
+    u64 ram_bytes;
+    void *reset_system; /* servizio UEFI runtime per riavvio/spegnimento */
+} BootInfo;
+
+void kernel_main(BootInfo *bi);
+
+/* --- grafica --- */
+void gfx_init(BootInfo *bi);
+void gfx_rect(int x, int y, int w, int h, u32 color);
+void gfx_char(int x, int y, char c, u32 color, int scale);
+void gfx_text(int x, int y, const char *s, u32 color, int scale);
+void gfx_flip(void);
+extern int screen_w, screen_h;
+
+/* --- interrupt e input --- */
+enum { EV_NONE, EV_KEY, EV_F1, EV_F2, EV_F3, EV_F4, EV_TAB, EV_ESC };
+typedef struct { int type; char ch; } KeyEvent;
+void interrupts_init(void);
+int  input_key(KeyEvent *out);
+extern volatile u64 ticks;              /* 100 al secondo */
+extern volatile int mouse_x, mouse_y, mouse_buttons;
+
+/* --- file system in RAM --- */
+#define FS_FILES 16
+#define FS_NAME  24
+#define FS_SIZE  2048
+typedef struct { int used; char name[FS_NAME]; int len; char data[FS_SIZE]; } File;
+extern File fs[FS_FILES];
+File *fs_find(const char *name);
+File *fs_create(const char *name);
+
+/* --- stringhe --- */
+int  str_len(const char *s);
+int  str_eq(const char *a, const char *b);
+void str_copy(char *dst, const char *src, int max);
+void str_num(char *dst, u64 n, int min_digits);
+void *memset(void *d, int c, unsigned __int64 n);
+void *memcpy(void *d, const void *s, unsigned __int64 n);

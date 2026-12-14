@@ -1,0 +1,99 @@
+/* Bootloader UEFI: prende lo schermo e la mappa di memoria, poi lascia il
+   firmware e passa il controllo al kernel. SPDX-License-Identifier: MIT */
+#include "tiglio.h"
+
+typedef u64 Status;
+typedef struct { u64 sig; u32 rev, size, crc, res; } TableHeader;
+typedef struct { u32 a; u16 b, c; u8 d[8]; } Guid;
+
+typedef struct {
+    u32 version, width, height, format, masks[4], pitch;
+} GopInfo;
+typedef struct {
+    u32 max_mode, mode;
+    GopInfo *info;
+    u64 info_size;
+    u64 fb_base, fb_size;
+} GopMode;
+typedef struct Gop {
+    Status (*query)(struct Gop *, u32, u64 *, GopInfo **);
+    Status (*set)(struct Gop *, u32);
+    void *blt;
+    GopMode *mode;
+} Gop;
+
+typedef struct {
+    TableHeader hdr;
+    void *fn[44];
+} BootServices;
+typedef struct {
+    TableHeader hdr;
+    void *fn[14];
+} RuntimeServices;
+typedef struct {
+    TableHeader hdr;
+    void *vendor;
+    u64 revision;
+    void *con_in_h, *con_in, *con_out_h, *con_out, *err_h, *err;
+    RuntimeServices *runtime;
+    BootServices *boot;
+} SystemTable;
+
+typedef Status (*GetMemoryMapFn)(u64 *, void *, u64 *, u64 *, u32 *);
+typedef Status (*ExitBootFn)(void *, u64);
+typedef Status (*LocateFn)(Guid *, void *, void **);
+typedef Status (*WatchdogFn)(u64, u64, u64, void *);
+
+static u8 map[64 * 1024];
+static BootInfo info;
+
+Status efi_main(void *image, SystemTable *st)
+{
+    Guid gop_guid = {0x9042a9de, 0x23dc, 0x4a38, {0x96,0xfb,0x7a,0xde,0xd0,0x80,0x51,0x6a}};
+    Gop *gop = 0;
+    u32 i, best, best_area = 0;
+    u64 size, key, desc, off;
+    u32 ver;
+    int attempt;
+
+    ((WatchdogFn)st->boot->fn[29])(0, 0, 0, 0);
+    if (((LocateFn)st->boot->fn[37])(&gop_guid, 0, (void **)&gop) || !gop)
+        return 1;
+
+    /* la modalita' piu' grande entro 1280x800, con 32 bit per pixel */
+    best = gop->mode->mode;
+    for (i = 0; i < gop->mode->max_mode; i++) {
+        GopInfo *m;
+        u64 msize;
+        if (gop->query(gop, i, &msize, &m)) continue;
+        if (m->format > 1 || m->width > 1280 || m->height > 800) continue;
+        if (m->width * m->height > best_area) { best_area = m->width * m->height; best = i; }
+    }
+    gop->set(gop, best);
+
+    info.fb = (u32 *)gop->mode->fb_base;
+    info.width = gop->mode->info->width;
+    info.height = gop->mode->info->height;
+    info.pitch = gop->mode->info->pitch;
+    info.rgb = gop->mode->info->format == 0;
+    info.reset_system = st->runtime->fn[10];
+
+    for (attempt = 0; attempt < 3; attempt++) {
+        size = sizeof(map);
+        if (((GetMemoryMapFn)st->boot->fn[4])(&size, map, &key, &desc, &ver))
+            return 1;
+        if (!((ExitBootFn)st->boot->fn[26])(image, key))
+            break;
+    }
+    if (attempt == 3) return 1;
+
+    info.ram_bytes = 0;
+    for (off = 0; off < size; off += desc) {
+        u32 type = *(u32 *)(map + off);
+        u64 pages = *(u64 *)(map + off + 24);
+        if ((type >= 1 && type <= 4) || type == 7) info.ram_bytes += pages * 4096;
+    }
+
+    kernel_main(&info);
+    return 0;
+}
