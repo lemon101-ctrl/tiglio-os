@@ -817,6 +817,8 @@ static void mouse_update(void)
                     for (i = 0; i < 4; i++)
                         if (inside(w->x + 16, w->y + HEAD + 12 + i * 36, w->w - 32, 30))
                             settings_action("ltps"[i]);
+                } else if (id == WEB) {
+                    web_click(mouse_x - w->x, mouse_y - w->y - HEAD);
                 } else if (id == PAINT)
                     for (i = 0; i < 6; i++)
                         if (inside(w->x + 8 + i * 30, w->y + HEAD + CH * CELL + 8, 24, 24)) brush = i;

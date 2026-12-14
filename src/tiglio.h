@@ -152,6 +152,7 @@ void web_poll(void);
 void web_open(const char *text);
 void web_key(int type, char c);
 void web_draw(int x, int y);
+void web_click(int px, int py);
 
 /* --- formato .tig --- */
 int  tig_build(const char *source, char *out);      /* lunghezza, 0 se errore */

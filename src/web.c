@@ -16,6 +16,9 @@ static char lines[MAX_LINES][WEB_COLS + 1];
 static int line_count, column, top;
 static char links[MAX_LINKS][URL_MAX];
 static int link_count;
+/* per ogni carattere: numero del link (0 = testo) e se sta in un titolo */
+static u8 link_at[MAX_LINES][WEB_COLS], title_at[MAX_LINES];
+static int open_link, open_title;
 
 static char host[96], path[URL_MAX], current[URL_MAX], previous[URL_MAX];
 static char bar[URL_MAX];
@@ -43,6 +46,8 @@ static void put_char(char c)
 {
     if (column == WEB_COLS) new_line();
     if (c == ' ' && !column) return;
+    link_at[line_count][column] = (u8)open_link;
+    title_at[line_count] = (u8)open_title;
     lines[line_count][column++] = c;
     lines[line_count][column] = 0;
 }
@@ -53,7 +58,9 @@ static void break_line(void) { if (column) new_line(); }
 
 static void clear_page(void)
 {
-    line_count = column = top = link_count = 0;
+    line_count = column = top = link_count = open_link = open_title = 0;
+    memset(link_at, 0, sizeof(link_at));
+    memset(title_at, 0, sizeof(title_at));
     lines[0][0] = 0;
 }
 
@@ -175,6 +182,8 @@ static void render_html(const char *p)
                     tag_is(tag, "title") || tag_is(tag, "ul") || tag_is(tag, "hr")) {
                     break_line();
                     if (!closing && tag_is(tag, "li")) put_text("- ");
+                    if (tag_is(tag, "h1") || tag_is(tag, "h2") || tag_is(tag, "h3"))
+                        open_title = !closing;
                 }
                 if (closing && (tag_is(tag, "td") || tag_is(tag, "th"))) put_char(' ');
                 if (!closing && tag_is(tag, "a") && link_count < MAX_LINKS) {
@@ -194,11 +203,13 @@ static void render_html(const char *p)
                         if (n && href[0] != '#') {
                             absolute(links[link_count], href);
                             pending = ++link_count;
+                            open_link = pending;
                         }
                     }
                 }
                 if (closing && tag_is(tag, "a") && pending) {
                     char num[8];
+                    open_link = 0;
                     put_char('[');
                     str_num(num, pending, 1);
                     put_text(num);
@@ -236,6 +247,10 @@ static void offer_reader(const char *url)
     str_copy(links[0], "http://frogfind.com/read.php?a=", URL_MAX);
     append(links[0], url, URL_MAX);
     link_count = 1;
+    lines[line_count][0] = 0;
+    open_link = 1;
+    put_text(T("> Apri con FrogFind", "> Open with FrogFind"));
+    open_link = 0;
     status = T("Sito solo HTTPS", "HTTPS only site");
 }
 
@@ -470,6 +485,17 @@ void web_key(int type, char c)
     }
 }
 
+/* Clic a (px, py) rispetto al contenuto della finestra. */
+void web_click(int px, int py)
+{
+    int col = (px - 12) / 12, row = top + (py - 50) / 18;
+    char num[8];
+    if (px < 12 || py < 50 || col >= WEB_COLS || row > line_count) return;
+    if (col >= str_len(lines[row]) || !link_at[row][col]) return;
+    str_num(num, link_at[row][col], 1);
+    web_open(num);
+}
+
 void web_draw(int x, int y)
 {
     int i;
@@ -482,6 +508,14 @@ void web_draw(int x, int y)
                                                : T("indirizzo o ricerca", "address or search"), 0x6b7a72, 2);
     gfx_text(x + 12, y + 36, *status ? status : T("Indirizzo o ricerca, poi Invio. La ricerca usa FrogFind.",
              "Address or search, then Enter. Search uses FrogFind."), 0x2f6f48, 1);
-    for (i = 0; i < WEB_ROWS && top + i <= line_count; i++)
-        gfx_text(x + 12, y + 50 + i * 18, lines[top + i], 0x20242b, 2);
+    for (i = 0; i < WEB_ROWS && top + i <= line_count; i++) {
+        int row = top + i, j, ly = y + 50 + i * 18;
+        if (title_at[row] && lines[row][0]) gfx_rect(x + 8, ly - 2, WEB_COLS * 12 + 8, 18, 0xdcefe2);
+        for (j = 0; lines[row][j]; j++) {
+            int link = link_at[row][j];
+            gfx_char(x + 12 + j * 12, ly, lines[row][j],
+                     link ? 0x1d5fd0 : title_at[row] ? 0x1d5c3a : 0x20242b, 2);
+            if (link) gfx_rect(x + 12 + j * 12, ly + 15, 12, 1, 0x1d5fd0);
+        }
+    }
 }
