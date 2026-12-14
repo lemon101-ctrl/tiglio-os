@@ -5,7 +5,7 @@ A tiny operating system written from scratch, for learning and for fun.
 
 ![Tiglio OS](docs/screenshot.png)
 
-**Status: early prototype (0.6).** It runs in a virtual machine.
+**Status: early prototype (0.7).** It runs in a virtual machine.
 
 ## What it does
 
@@ -21,7 +21,9 @@ A tiny operating system written from scratch, for learning and for fun.
 - User programs run in ring 3 with their own page tables; a faulty one is stopped and the system keeps running (`exec ciao|crash|priv|spia`). Kernel tasks still share memory
 - Semi, a tiny built-in language to draw and print (`run scala.semi`), editable with `edit FILE`
 - Italian and US keyboard layouts (`layout it|us`), built-in guide (`guida`)
-- No network, no accounts, no data collection
+- Wired networking (Intel 82540EM only): DHCP, ARP, DNS, `ping`
+- Detects Wi-Fi and PCI Bluetooth chips; no drivers for them yet
+- No accounts, no telemetry, no data collection
 
 ## Run it (Windows)
 
@@ -49,4 +51,4 @@ The keyboard layout is Italian by default.
 
 MIT
 
-See [the roadmap](docs/ROADMAP.md).
+See [the roadmap](docs/ROADMAP.md) and [the legal notes, in Italian](docs/LEGALE.md).

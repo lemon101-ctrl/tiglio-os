@@ -24,6 +24,9 @@ if (-not $exists) {
 if (Test-Path $disk) { Remove-Item $disk }
 Invoke-VBox convertfromraw "$root\build\tiglio.img" $disk --format VDI
 Invoke-VBox storageattach $vm --storagectl SATA --port 0 --device 0 --type hdd --medium $disk
+# Scheda di rete virtuale Intel, collegata alla rete del PC tramite NAT
+Invoke-VBox modifyvm $vm --nic1 nat --nictype1 82540EM
+
 # Disco dati: creato una volta sola e mai cancellato dalle ricompilazioni
 $data = "$root\build\data.vdi"
 if (-not ((& $vbox showvminfo $vm --machinereadable) -match '^storagecontrollername\d+="IDE"')) {

@@ -19,7 +19,7 @@ static Window win[APPS] = {
     {"Disegno",   672, 190,CW * CELL + 16, CH * CELL + HEAD + 44, 0},
     {"Info",      260, 180, 470, 220, 0},
     {"File",      300, 100, 520, 420, 0},
-    {"Impostazioni", 360, 160, 460, 270, 0}
+    {"Impostazioni", 360, 160, 520, 300, 0}
 };
 static int order[APPS] = {SETTINGS, FILES, ABOUT, PAINT, NOTES, TERM};   /* l'ultima e' davanti */
 
@@ -236,6 +236,7 @@ static const char guide[] =
     "          edit NOME apre il file nelle Note (F1 torni)\n"
     "PROGRAMMI run scala.semi   run conta.semi   stop\n"
     "          exec ciao | crash | priv | spia\n"
+    "RETE      net  ping 10.0.2.2  ping example.com  hw\n"
     "          primes avvia un calcolo, ps lista, kill 1\n"
     "SISTEMA   mem  memtest  disk  time  clear\n"
     "          layout it|us  reboot  shutdown\n"
@@ -279,6 +280,53 @@ static void run_file(const char *name)
     semi_start(f->data);
 }
 
+/* ---------- hardware e rete ---------- */
+
+static void hex4(char *out, u16 v)
+{
+    int i;
+    for (i = 0; i < 4; i++) out[i] = "0123456789abcdef"[(v >> (12 - i * 4)) & 15];
+    out[4] = 0;
+}
+
+/* Riga di stato per Wi-Fi e Bluetooth: dice il vero, senza interruttori finti. */
+static void radio_text(char *out, const char *what, const PciDevice *d, const char *missing)
+{
+    str_copy(out, what, 16);
+    if (!d) { str_copy(out + str_len(out), missing, 32); return; }
+    hex4(out + str_len(out), d->vendor);
+    str_copy(out + str_len(out), ":", 2);
+    hex4(out + str_len(out), d->device);
+    str_copy(out + str_len(out), ", senza driver", 20);
+}
+
+static void wifi_text(char *out) { radio_text(out, "Wi-Fi: ", pci_wifi(), "nessun chip trovato"); }
+static void bluetooth_text(char *out) { radio_text(out, "Bluetooth: ", pci_bluetooth(), "serve il driver USB"); }
+
+static void cable_text(char *out)
+{
+    if (!net_present()) str_copy(out, "Cavo: nessuna scheda supportata", 40);
+    else if (!net_ip()) str_copy(out, "Cavo: in attesa di indirizzo", 40);
+    else {
+        str_copy(out, "Cavo: ", 8);
+        net_format_ip(out + str_len(out), net_ip());
+    }
+}
+
+static void list_hardware(void)
+{
+    int i;
+    for (i = 0; i < pci_count; i++) {
+        char out[COLS + 1];
+        hex4(out, pci_devices[i].vendor);
+        str_copy(out + 4, ":", 2);
+        hex4(out + 5, pci_devices[i].device);
+        str_copy(out + 9, "  classe ", 10);
+        hex4(out + str_len(out), (u16)((pci_devices[i].class_id << 8) | pci_devices[i].subclass));
+        print(out);
+    }
+}
+
 /* programmi in ring 3, definiti in user.asm */
 extern u8 ciao_start[], ciao_end[], crash_start[], crash_end[];
 extern u8 priv_start[], priv_end[], spia_start[], spia_end[];
@@ -319,6 +367,7 @@ static void run(char *cmd)
         print("primes  ps  kill N  memtest");
         print("exec ciao|crash|priv|spia");
         print("edit FILE  run FILE  stop  esempi  layout it|us");
+        print("net  ping NOME|IP  hw");
         print("F1 terminale  F2 note  F3 disegno  F4 info  Esc chiudi");
     } else if (str_eq(cmd, "clear")) {
         rows_used = 0;
@@ -362,6 +411,15 @@ static void run(char *cmd)
         if (str_eq(arg, "it")) layout_it = 1;
         else if (str_eq(arg, "us")) layout_it = 0;
         print(layout_it ? "Tastiera italiana" : "Tastiera americana");
+    } else if (str_eq(cmd, "net")) {
+        char out[COLS + 1];
+        cable_text(out); print(out);
+        wifi_text(out); print(out);
+        bluetooth_text(out); print(out);
+    } else if (str_eq(cmd, "ping")) {
+        net_ping(arg);
+    } else if (str_eq(cmd, "hw")) {
+        list_hardware();
     } else if (str_eq(cmd, "exec")) {
         exec(arg);
     } else if (str_eq(cmd, "ps")) {
@@ -689,10 +747,15 @@ static void draw_window(int id, int active)
         gfx_rect(x + 16, y + 56, w->w - 32, 30, 0xbfe3c9);
         gfx_text(x + 24, y + 64, "s  Cambia sfondo", 0x20242b, 2);
         gfx_text(x + 24, y + 110, disk_state == DISK_OK ? "Disco: pronto" : "Disco: solo RAM", 0x20242b, 2);
-        gfx_text(x + 24, y + 134, "Rete: non ancora disponibile", 0x20242b, 2);
-        gfx_text(x + 24, y + 182, "Le scelte vengono salvate.", 0x6b7a72, 2);
+        {
+            char out[COLS + 1];
+            cable_text(out);     gfx_text(x + 24, y + 140, out, 0x20242b, 2);
+            wifi_text(out);      gfx_text(x + 24, y + 164, out, 0x20242b, 2);
+            bluetooth_text(out); gfx_text(x + 24, y + 188, out, 0x20242b, 2);
+        }
+        gfx_text(x + 24, y + 232, "Le scelte vengono salvate.", 0x6b7a72, 2);
     } else {
-        gfx_text(x + 20, y + 20, "Tiglio OS 0.6", 0x2f6f48, 4);
+        gfx_text(x + 20, y + 20, "Tiglio OS 0.7", 0x2f6f48, 4);
         gfx_text(x + 20, y + 72, "Un sistema operativo da zero.", 0x20242b, 2);
         gfx_text(x + 20, y + 100, "Open source, licenza MIT.", 0x20242b, 2);
         gfx_text(x + 20, y + 128, "Nessun account, nessuna raccolta", 0x20242b, 2);
@@ -748,7 +811,7 @@ void kernel_main(BootInfo *bi)
     mouse_x = screen_w / 2;
     mouse_y = screen_h / 2;
 
-    print("Benvenuto in Tiglio OS 0.6");
+    print("Benvenuto in Tiglio OS 0.7");
     print("Scrivi help per i comandi");
 
     if (!disk_init()) {             /* primo avvio o nessun disco */
@@ -765,6 +828,8 @@ void kernel_main(BootInfo *bi)
     mem_init(bi->heap_base, bi->heap_size);
     paging_init();
     task_init();
+    pci_scan();
+    net_init();
     interrupts_init();
     for (;;) {
         while (input_key(&e)) key_event(&e);
@@ -772,6 +837,7 @@ void kernel_main(BootInfo *bi)
             char message[64];
             while (task_message(message)) print(message);
             task_reap();
+            net_poll();
         }
         if (note_changed && ticks - note_changed >= 100) save();   /* dopo 1 s di pausa */
         if (ticks - last >= 3) {             /* circa 33 fotogrammi al secondo */

@@ -12,6 +12,9 @@ unsigned char __inbyte(unsigned short);
 void __outword(unsigned short, unsigned short);
 unsigned short __inword(unsigned short);
 #pragma intrinsic(__outword, __inword)
+void __outdword(unsigned short, unsigned long);
+unsigned long __indword(unsigned short);
+#pragma intrinsic(__outdword, __indword)
 unsigned __int64 __readmsr(unsigned long);
 void __writemsr(unsigned long, unsigned __int64);
 void __lidt(void *);
@@ -114,6 +117,25 @@ void app_rect(long long x, long long y, long long w, long long h, int color);  /
 extern int layout_it;       /* 1 = tastiera italiana */
 
 void icon_draw(int id, int x, int y, int scale);   /* 12x12 punti */
+
+/* --- hardware PCI --- */
+#define MAX_PCI 32
+typedef struct { u8 bus, slot, function, class_id, subclass; u16 vendor, device; } PciDevice;
+extern PciDevice pci_devices[MAX_PCI];
+extern int pci_count;
+void pci_scan(void);
+u32  pci_read(const PciDevice *d, int reg);
+void pci_write(const PciDevice *d, int reg, u32 value);
+const PciDevice *pci_wifi(void);
+const PciDevice *pci_bluetooth(void);
+
+/* --- rete --- */
+void net_init(void);
+void net_poll(void);
+void net_ping(const char *target);
+int  net_present(void);
+u32  net_ip(void);
+void net_format_ip(char *out, u32 ip);
 
 /* --- stringhe --- */
 int  str_len(const char *s);
