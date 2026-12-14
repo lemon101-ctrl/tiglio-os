@@ -460,9 +460,11 @@ void net_poll(void)
             put16(echo + 4, 0x716C);
             put16(echo + 6, job.seq);
             put16(echo + 2, checksum(echo, sizeof(echo)));
-            job.start = ticks;
             job.sent = send_ip(job.ip, 1, echo, sizeof(echo));
-            if (!job.sent) job.retry = ticks + 5;       /* aspetta ARP */
+            /* il cronometro riparte solo quando il ping parte davvero,
+               altrimenti senza risposta ARP non scadrebbe mai */
+            if (job.sent) job.start = ticks;
+            else job.retry = ticks + 5;                 /* aspetta ARP */
         }
     }
 }
