@@ -93,6 +93,7 @@ static int create(const char *name, u64 rip, u64 rsp, u64 cs, u64 ss,
     tasks[id].sp = (u64)area;
     tasks[id].ticks = 0;
     tasks[id].work = 0;
+    tasks[id].wake = 0;
     str_copy(tasks[id].name, name, sizeof(tasks[id].name));
     tasks[id].used = TASK_RUNNING;
     _enable();
@@ -171,6 +172,7 @@ u64 task_syscall(u64 sp)
 
     if (!tasks[current].user_mem) return sp;
     if (r[R_RAX] == 0) {
+        app_show();
         end_current(T(" ha finito", " finished"), 0, 0);
         return task_schedule(sp);
     }
@@ -184,6 +186,39 @@ u64 task_syscall(u64 sp)
         if (v < 0) { num[0] = '-'; str_num(num + 1, 0 - (u64)v, 1); }
         else str_num(num, (u64)v, 1);
         post(num);
+        return sp;
+    }
+    if (r[R_RAX] == 4) {                /* tasto */
+        app_show();
+        r[R_RAX] = (u64)app_key();
+        return sp;
+    }
+    if (r[R_RAX] == 5) {                /* attesa in centesimi di secondo */
+        Task *t = &tasks[current];
+        if (!t->wake) {
+            app_show();
+            t->wake = ticks + (ptr > 6000 ? 6000 : ptr) + 1;
+        }
+        if (ticks < t->wake) {
+            r[R_RIP] -= 2;              /* ripete int 80h e intanto cede la CPU */
+            return task_schedule(sp);
+        }
+        t->wake = 0;
+        return sp;
+    }
+    if (r[R_RAX] == 6) {                /* numero a caso da 0 a n-1 */
+        static u64 state;
+        state = (state + ticks + 1) * 6364136223846793005ULL;
+        r[R_RAX] = ptr ? (state >> 33) % ptr : 0;
+        return sp;
+    }
+    if (r[R_RAX] == 7) {                /* colore di un punto */
+        r[R_RAX] = (u64)app_pixel(r[R_RDI], r[R_RSI]);
+        return sp;
+    }
+    if (r[R_RAX] == 8) {                /* numero sullo schermo */
+        long long color = (long long)r[R_R8];
+        if (color >= 1 && color <= 6) app_number(r[R_RDI], r[R_RSI], r[R_RDX], (int)color - 1);
         return sp;
     }
     if (r[R_RAX] == 3) {                /* rettangolo sul disegno */

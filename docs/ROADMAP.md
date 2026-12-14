@@ -10,10 +10,10 @@ credited, never presented as ours.
 |---|---|---|
 | 1 | Network card, ARP, IPv4, DHCP, ping | done |
 | 2 | UDP, DNS, TCP, HTTP | done |
-| 3 | Text browser with search | done; tabs still missing |
+| 3 | Text browser with search and tabs | done |
 | 4 | `.tig` format and Semi compiler | done |
 | 5 | TLS (done, with BearSSL) and signature checks for downloads | half done |
-| 6 | Tiglio Store: install, remove, reinstall | to do |
+| 6 | Tiglio Store: install, remove, reinstall | done for built-in apps; online catalogue to do |
 | 7 | Coding app with lessons and levels | to do |
 | 8 | Real hardware: USB keyboard and mouse, AHCI/NVMe, installer | to do |
 

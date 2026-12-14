@@ -1,0 +1,25 @@
+# name: Fuochi | Fireworks
+# it: Quadrati colorati a caso.
+# en: Random colored squares.
+forever
+random x 90
+random y 55
+random c 5
+c = c + 2
+color c
+point x y
+a = x - 2
+b = x + 2
+d = y - 2
+e = y + 2
+point a y
+point b y
+point x d
+point x e
+n = n + 1
+if n > 60
+n = 0
+clear
+end
+wait 6
+end

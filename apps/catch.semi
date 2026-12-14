@@ -1,0 +1,39 @@
+# name: Cesto | Basket
+# it: Prendi i quadrati che cadono. Tasti a d.
+# en: Catch the falling squares. Keys a d.
+p = 40
+random x 90
+forever
+key k
+if k = 'a'
+p = p - 6
+end
+if k = 'd'
+p = p + 6
+end
+y = y + 1
+if y = 52
+e = x - p
+e = e + 3
+if e > 0
+if e < 18
+n = n + 1
+y = 0
+random x 90
+end
+end
+end
+if y > 58
+color 3
+number 42 25 n
+quit
+end
+clear
+color 4
+rect p 55 14 4
+color 6
+rect x y 4 4
+color 2
+number 2 2 n
+wait 5
+end

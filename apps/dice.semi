@@ -1,0 +1,23 @@
+# name: Dado | Dice
+# it: Spazio tira il dado.
+# en: Space rolls the die.
+n = 1
+forever
+clear
+color 5
+rect 30 14 36 32
+color 1
+rect 32 16 32 28
+color 2
+number 45 25 n
+key k
+if k = 32
+repeat 8
+random n 6
+n = n + 1
+number 45 25 n
+wait 8
+end
+end
+wait 5
+end

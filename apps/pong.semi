@@ -1,0 +1,51 @@
+# name: Pong | Pong
+# it: Tieni in campo la pallina. Tasti a d.
+# en: Keep the ball in play. Keys a d.
+p = 40
+x = 48
+y = 5
+u = 1
+v = 1
+forever
+key k
+if k = 'a'
+p = p - 6
+end
+if k = 'd'
+p = p + 6
+end
+x = x + u
+y = y + v
+if x < 1
+u = 1
+end
+if x > 93
+u = 0 - 1
+end
+if y < 1
+v = 1
+end
+if y > 54
+e = x - p
+e = e + 2
+if e > 0
+if e < 20
+v = 0 - 1
+n = n + 1
+end
+end
+end
+if y > 58
+color 3
+number 42 25 n
+quit
+end
+clear
+color 5
+rect p 57 16 2
+color 3
+rect x y 2 2
+color 2
+number 2 2 n
+wait 4
+end

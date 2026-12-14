@@ -4,7 +4,7 @@ A small operating system written from scratch, for learning and for fun.
 
 ![Tiglio OS](docs/screenshot.png)
 
-**Status: early prototype (0.8).** It has only been tested in VirtualBox.
+**Status: early prototype (0.9).** It has only been tested in VirtualBox.
 
 *[Leggimi in italiano](README.it.md)*
 
@@ -15,7 +15,8 @@ A small operating system written from scratch, for learning and for fun.
 - Desktop and taskbar with icons, movable windows
 - Terminal, notes, paint, file manager and settings
 - Web browser with HTTPS, certificate checks and search (see the limits below)
-- Semi, a small language with an interpreter (`run`) and a native x86-64 compiler (`build`) that produces `.tig` programs
+- Semi, a small language compiled to native x86-64 `.tig` programs, with keys, timing and its own screen ([reference](docs/SEMI.md))
+- Tiglio Store: 12 games and tools by TIGLIO to install and remove; system apps can be removed and installed again (the Store cannot)
 - `.tig` programs and user programs run in ring 3 with their own page tables; a faulty one is stopped and the system keeps running
 - Preemptive multitasking, up to 8 tasks
 - Files saved to a dedicated ATA disk (64 files of 2 KB); a disk with unknown data is left untouched
@@ -25,7 +26,8 @@ A small operating system written from scratch, for learning and for fun.
 ## The browser and its limits
 
 The browser is Tiglio's own code; encryption is done by BearSSL. It shows the text,
-headings and links of a page: no CSS, JavaScript, images or forms, one page at a time.
+headings and links of a page, in up to 4 tabs (F8 or click; `+` and `-` open and close):
+no CSS, JavaScript, images or forms, one page loading at a time.
 Sites that only work with JavaScript (YouTube, Gmail and the like) do not work. BearSSL
 speaks TLS 1.2, so a site that requires TLS 1.3 will not open. A page with a bad
 certificate is not opened.
@@ -38,24 +40,33 @@ review: do not use it for passwords or payments.
 
 ```
 edit hello.semi        write the program, then F1 to go back
-run hello.semi         interpret it
-build hello.semi       compile it to hello.tig
-run hello.tig          run the native program
+run hello.semi         compile and run it
+build hello.semi       keep it as hello.tig
 ```
 
 ```
-print Hello
-x = 0
-repeat 5
-  x = x + 1
-  show x
-  rect x x 4 4
+x = 40
+forever
+  key k
+  if k = 'a'
+    x = x - 2
+  end
+  if k = 'd'
+    x = x + 2
+  end
+  clear
+  rect x 50 16 4
+  wait 3
 end
 ```
 
-Variables are `a` to `z`, numbers are integers. Other commands: `if a < 3` ... `end`,
-`color 1-6`, `point x y`, `rect x y width height`, `clear`. The Italian words
-(`ripeti`, `fine`, `se`, `scrivi`, `mostra`...) work too.
+The whole language is in [docs/SEMI.md](docs/SEMI.md).
+
+## The Store today
+
+The catalogue is the [apps](apps) folder of this repository, built into the system: a new
+app arrives with a new build. Downloading new apps and updates while the system runs is
+not done yet: it needs a public catalogue and signed downloads.
 
 ## Run it (Windows)
 
@@ -70,7 +81,7 @@ Files are stored in `build\data.vdi`: rebuilding keeps it, deleting it starts ov
 Do not boot it on real hardware: there are no USB, SATA AHCI or NVMe drivers yet and it
 has never been tried there.
 
-Type `help` in the terminal and `guide` to learn. Keys: F1-F7 open apps, Tab switches,
+Type `help` in the terminal and `guide` to learn. Keys: F1-F7 open apps, F8 next browser tab, Tab switches,
 Esc closes, arrows or PageUp/PageDown scroll the browser.
 
 ## More

@@ -1,0 +1,31 @@
+# name: Riflessi | Reaction
+# it: Premi spazio quando diventa verde.
+# en: Press space when it turns green.
+forever
+clear
+color 3
+rect 20 15 56 30
+random w 300
+w = w + 100
+wait w
+color 4
+rect 20 15 56 30
+key k
+n = 0
+f = 0
+repeat 500
+if f = 0
+key k
+if k = 32
+f = 1
+end
+if f = 0
+n = n + 1
+wait 1
+end
+end
+end
+color 2
+number 40 25 n
+wait 250
+end

@@ -1,0 +1,17 @@
+# name: Contatore | Counter
+# it: w aumenta, s diminuisce.
+# en: w adds, s subtracts.
+forever
+key k
+if k = 'w'
+n = n + 1
+clear
+end
+if k = 's'
+n = n - 1
+clear
+end
+color 5
+number 42 25 n
+wait 5
+end

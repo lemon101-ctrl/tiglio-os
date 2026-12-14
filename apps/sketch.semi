@@ -1,0 +1,34 @@
+# name: Matita | Sketch
+# it: w a s d disegna, 1-6 colore, spazio pulisce.
+# en: w a s d draws, 1-6 color, space clears.
+x = 48
+y = 30
+color 2
+forever
+key k
+
+if k = 'w'
+y = y - 1
+end
+if k = 's'
+y = y + 1
+end
+if k = 'a'
+x = x - 1
+end
+if k = 'd'
+x = x + 1
+end
+
+if k > 48
+if k < 55
+c = k - 48
+color c
+end
+end
+if k = 32
+clear
+end
+rect x y 2 2
+wait 2
+end

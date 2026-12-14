@@ -1,0 +1,45 @@
+# name: Indovina | Guess
+# it: Numero da 1 a 99: w s cambia, spazio prova.
+# en: Number 1 to 99: w s change, space tries.
+random t 99
+t = t + 1
+n = 50
+forever
+key k
+if k = 'w'
+n = n + 1
+clear
+end
+if k = 's'
+n = n - 1
+clear
+end
+if k = 'd'
+n = n + 10
+clear
+end
+if k = 'a'
+n = n - 10
+clear
+end
+if k = 32
+clear
+if n < t
+color 3
+rect 44 8 8 6
+end
+if n > t
+color 5
+rect 44 46 8 6
+end
+if n = t
+color 4
+rect 30 15 36 30
+wait 200
+quit
+end
+end
+color 2
+number 40 25 n
+wait 5
+end

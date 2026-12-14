@@ -1,0 +1,33 @@
+# name: Rimbalzo | Bounce
+# it: Una pallina che rimbalza.
+# en: A bouncing ball.
+x = 10
+y = 10
+u = 1
+v = 1
+c = 3
+forever
+x = x + u
+y = y + v
+if x < 1
+u = 1
+c = c + 1
+end
+if x > 90
+u = 0 - 1
+c = c + 1
+end
+if y < 1
+v = 1
+end
+if y > 54
+v = 0 - 1
+end
+if c > 6
+c = 3
+end
+clear
+color c
+rect x y 5 5
+wait 3
+end

@@ -15,7 +15,7 @@ if ($LASTEXITCODE) { throw 'Errore in user.asm' }
 if ($LASTEXITCODE) { throw 'Errore in isr.asm' }
 
 $objs = @("$out\isr.obj", "$out\user.obj")
-foreach ($name in 'boot', 'hw', 'gfx', 'lib', 'disk', 'mem', 'paging', 'task', 'semi', 'icons', 'pci', 'net', 'web', 'tig', 'kernel') {
+foreach ($name in 'boot', 'hw', 'gfx', 'lib', 'disk', 'mem', 'paging', 'task', 'icons', 'pci', 'net', 'web', 'tig', 'kernel') {
     & $cl /nologo /c /O2 /GS- /Gs1000000 /Zl /W3 "/Fo$out\$name.obj" "$root\src\$name.c"
     if ($LASTEXITCODE) { throw "Errore in $name.c" }
     $objs += "$out\$name.obj"
@@ -46,6 +46,13 @@ foreach ($file in "$root\src\tls.c", "$out\trust_anchors.c") {
     $objs += $obj
 }
 $objs += "$out\bearssl.lib"
+
+# catalogo dello store
+python -I "$root\tools\apps2c.py" "$root\apps" "$out\catalog.c"
+if ($LASTEXITCODE) { throw 'Errore nel catalogo' }
+& $cl /nologo /c /O2 /GS- /Zl /W3 "/I$root\src" "/Fo$out\catalog.obj" "$out\catalog.c"
+if ($LASTEXITCODE) { throw 'Errore in catalog.c' }
+$objs += "$out\catalog.obj"
 
 & "$bin\link.exe" /nologo /SUBSYSTEM:EFI_APPLICATION /ENTRY:efi_main /NODEFAULTLIB "/OUT:$out\BOOTX64.EFI" $objs
 if ($LASTEXITCODE) { throw 'Errore nel link' }

@@ -1,0 +1,35 @@
+# name: Scia | Trail
+# it: Non toccare la tua scia. Tasti w a s d.
+# en: Do not touch your trail. Keys w a s d.
+x = 10
+y = 30
+d = 'd'
+forever
+key k
+if k != 0
+d = k
+end
+
+if d = 'w'
+y = y - 1
+end
+if d = 's'
+y = y + 1
+end
+if d = 'a'
+x = x - 1
+end
+if d = 'd'
+x = x + 1
+end
+
+look c x y
+if c != 1
+color 3
+number 40 25 n
+quit
+end
+point x y
+n = n + 1
+wait 7
+end

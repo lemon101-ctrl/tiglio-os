@@ -11,20 +11,43 @@
 #define WINDOW     16384
 #define MSS_OUT    1400
 
+#define MAX_TABS   4
+#define TAB_W      150
+
 static char page[PAGE_MAX + 1];
 static int page_len;
-static char lines[MAX_LINES][WEB_COLS + 1];
-static int line_count, column, top;
-static char links[MAX_LINKS][URL_MAX];
-static int link_count;
-/* per ogni carattere: numero del link (0 = testo) e se sta in un titolo */
-static u8 link_at[MAX_LINES][WEB_COLS], title_at[MAX_LINES];
+
+typedef struct {
+    char lines[MAX_LINES][WEB_COLS + 1];
+    int line_count, column, top;
+    char links[MAX_LINKS][URL_MAX];
+    int link_count;
+    /* per ogni carattere: numero del link (0 = testo) e se sta in un titolo */
+    u8 link_at[MAX_LINES][WEB_COLS], title_at[MAX_LINES];
+    char current[URL_MAX], previous[URL_MAX];
+    const char *status;
+} Tab;
+static Tab tabs[MAX_TABS];
+static Tab *tab = tabs;
+static int tab_count = 1, tab_now;
 static int open_link, open_title;
 
-static char host[96], path[URL_MAX], current[URL_MAX], previous[URL_MAX];
+/* il resto del file lavora sulla scheda in uso */
+#define lines      (tab->lines)
+#define line_count (tab->line_count)
+#define column     (tab->column)
+#define top        (tab->top)
+#define links      (tab->links)
+#define link_count (tab->link_count)
+#define link_at    (tab->link_at)
+#define title_at   (tab->title_at)
+#define current    (tab->current)
+#define previous   (tab->previous)
+#define status     (tab->status)
+
+static char host[96], path[URL_MAX];
 static char bar[URL_MAX];
 static int bar_len, redirects;
-static const char *status = "";
 
 enum { IDLE, RESOLVE, CONNECT, TRANSFER };
 static int state;
@@ -544,6 +567,32 @@ void web_poll(void)
 
 /* ---------- interfaccia ---------- */
 
+static void select_tab(int i)
+{
+    if (i == tab_now) return;
+    if (state != IDLE) fail(T("Caricamento interrotto", "Loading stopped"));
+    tab_now = i;
+    tab = &tabs[i];
+}
+
+static void new_tab(void)
+{
+    if (tab_count == MAX_TABS) { status = T("Massimo 4 schede", "4 tabs at most"); return; }
+    select_tab(tab_count++);
+    memset(tab, 0, sizeof(*tab));
+}
+
+static void close_tab(void)
+{
+    int i;
+    if (state != IDLE) state = IDLE;
+    if (tab_count == 1) { memset(tab, 0, sizeof(*tab)); return; }
+    for (i = tab_now; i < tab_count - 1; i++) memcpy(&tabs[i], &tabs[i + 1], sizeof(Tab));
+    tab_count--;
+    if (tab_now == tab_count) tab_now--;
+    tab = &tabs[tab_now];
+}
+
 /* Cio' che si scrive nella barra: indirizzo, ricerca, numero di link o b. */
 void web_open(const char *text)
 {
@@ -551,6 +600,8 @@ void web_open(const char *text)
     char url[URL_MAX];
 
     if (!*text) return;
+    if (str_eq(text, "+")) { new_tab(); return; }
+    if (str_eq(text, "-")) { close_tab(); return; }
     for (i = 0; text[i]; i++) {
         if (text[i] >= '0' && text[i] <= '9') number = number < 1000 ? number * 10 + text[i] - '0' : number;
         else digits = 0;
@@ -585,7 +636,8 @@ void web_open(const char *text)
 
 void web_key(int type, char c)
 {
-    if (type == EV_UP) top = top > WEB_ROWS - 4 ? top - (WEB_ROWS - 4) : 0;
+    if (type == EV_F8) select_tab((tab_now + 1) % tab_count);
+    else if (type == EV_UP) top = top > WEB_ROWS - 4 ? top - (WEB_ROWS - 4) : 0;
     else if (type == EV_DOWN) { if (top + WEB_ROWS <= line_count) top += WEB_ROWS - 4; }
     else if (type != EV_KEY) return;
     else if (c == '\n') {
@@ -603,8 +655,18 @@ void web_key(int type, char c)
 /* Clic a (px, py) rispetto al contenuto della finestra. */
 void web_click(int px, int py)
 {
-    int col = (px - 12) / 12, row = top + (py - 50) / 18;
+    int col, row;
     char num[8];
+    if (py < 22) {                                      /* linguette */
+        int i = (px - 8) / TAB_W;
+        if (px < 8) return;
+        if (i < tab_count) select_tab(i);
+        else if (px < 8 + tab_count * TAB_W + 30) new_tab();
+        return;
+    }
+    py -= 22;
+    col = (px - 12) / 12;
+    row = top + (py - 50) / 18;
     if (px < 12 || py < 50 || col >= WEB_COLS || row > line_count) return;
     if (col >= str_len(lines[row]) || !link_at[row][col]) return;
     str_num(num, link_at[row][col], 1);
@@ -615,13 +677,26 @@ void web_draw(int x, int y)
 {
     int i;
     const char *shown = bar_len > WEB_COLS - 2 ? bar + bar_len - (WEB_COLS - 2) : bar;
+    for (i = 0; i < tab_count; i++) {
+        char name[20];
+        const char *title;
+        Tab *in_use = tab;
+        tab = &tabs[i];                 /* "lines" si riferisce alla scheda in uso */
+        title = lines[0][0] ? lines[0] : T("Nuova scheda", "New tab");
+        tab = in_use;
+        str_copy(name, title, sizeof(name));
+        gfx_rect(x + 8 + i * TAB_W, y + 3, TAB_W - 4, 19, i == tab_now ? 0xffffff : 0xcfd8d2);
+        gfx_text(x + 14 + i * TAB_W, y + 9, name, 0x20242b, 1);
+    }
+    if (tab_count < MAX_TABS) gfx_text(x + 14 + tab_count * TAB_W, y + 6, "+", 0x2f6f48, 2);
+    y += 22;
     gfx_rect(x + 8, y + 6, WEB_COLS * 12 + 8, 24, 0xffffff);
     if (bar_len) {
         gfx_text(x + 12, y + 11, shown, 0x20242b, 2);
         gfx_rect(x + 12 + str_len(shown) * 12, y + 11, 2, 14, 0x20242b);
     } else gfx_text(x + 12, y + 11, current[0] ? current + (str_len(current) > WEB_COLS ? str_len(current) - WEB_COLS : 0)
                                                : T("indirizzo o ricerca", "address or search"), 0x6b7a72, 2);
-    gfx_text(x + 12, y + 36, *status ? status : T("Indirizzo o ricerca, poi Invio. La ricerca usa DuckDuckGo.",
+    gfx_text(x + 12, y + 36, status && *status ? status : T("Indirizzo o ricerca, poi Invio. La ricerca usa DuckDuckGo.",
              "Address or search, then Enter. Search uses DuckDuckGo."), 0x2f6f48, 1);
     for (i = 0; i < WEB_ROWS && top + i <= line_count; i++) {
         int row = top + i, j, ly = y + 50 + i * 18;

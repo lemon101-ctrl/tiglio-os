@@ -46,7 +46,7 @@ extern int screen_w, screen_h;
 /* --- interrupt e input --- */
 enum { EV_NONE, EV_KEY, EV_F1, EV_F2, EV_F3, EV_F4, EV_F5, EV_F6, EV_TAB, EV_ESC,
        EV_COPY, EV_CUT, EV_PASTE,
-       EV_F7, EV_UP, EV_DOWN };
+       EV_F7, EV_UP, EV_DOWN, EV_F8 };
 typedef struct { int type; char ch; } KeyEvent;
 void interrupts_init(void);
 int  input_key(KeyEvent *out);
@@ -88,6 +88,7 @@ typedef struct {
     u8 *stack;
     volatile u64 ticks;     /* tempo di CPU ricevuto */
     volatile u64 work;      /* risultato del lavoro, scritto dall'attivita' */
+    u64 wake;               /* programma in attesa fino a questo tick */
 } Task;
 extern Task tasks[MAX_TASKS];
 void  task_init(void);
@@ -109,13 +110,18 @@ extern u64 kernel_cr3;
 void  paging_init(void);
 void *user_space_create(const u8 *code, u64 size, u64 *cr3);
 
-/* --- Semi --- */
-void semi_start(const char *source);
-void semi_step(int budget);
-void semi_stop(void);
-int  semi_active(void);
+/* --- cio' che il desktop offre ai programmi --- */
 void app_print(const char *text);                                   /* nel terminale */
-void app_rect(long long x, long long y, long long w, long long h, int color);  /* sul disegno */
+void app_rect(long long x, long long y, long long w, long long h, int color);  /* sul suo schermo */
+void app_number(long long x, long long y, long long value, int color);
+int  app_pixel(long long x, long long y);   /* colore 1-6, 0 fuori dallo schermo */
+int  app_key(void);                         /* ultimo tasto premuto, 0 se nessuno */
+void app_show(void);                        /* mostra cio' che e' stato disegnato */
+
+/* --- Tiglio Store --- */
+typedef struct { const char *id, *name_it, *name_en, *desc_it, *desc_en, *source; } StoreApp;
+extern const StoreApp store_apps[];
+extern const int store_count;
 extern int layout_it;       /* 1 = tastiera italiana */
 
 void icon_draw(int id, int x, int y, int scale);   /* 12x12 punti */
@@ -169,7 +175,7 @@ void web_click(int px, int py);
 
 /* --- formato .tig --- */
 int  tig_build(const char *source, char *out);      /* lunghezza, 0 se errore */
-void tig_run(const char *name, const char *data, int len);
+int  tig_run(const char *name, const char *data, int len);      /* attivita', -1 se errore */
 
 /* --- lingua --- */
 extern int lang_it;                     /* 1 italiano, 0 inglese */

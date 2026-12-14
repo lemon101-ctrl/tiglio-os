@@ -21,6 +21,21 @@ static int depth;
 static struct { int at; const char *text; int len; } strings[MAX_STRINGS];
 static int string_count;
 
+const char *semi_canon(const char *word)
+{
+    static const char *alias[16][2] = {
+        {"repeat", "ripeti"}, {"end", "fine"}, {"if", "se"}, {"color", "colore"},
+        {"point", "punto"}, {"rect", "rettangolo"}, {"clear", "pulisci"},
+        {"print", "scrivi"}, {"show", "mostra"},
+        {"forever", "sempre"}, {"key", "tasto"}, {"wait", "aspetta"}, {"random", "caso"},
+        {"look", "guarda"}, {"number", "numero"}, {"quit", "esci"}
+    };
+    int i;
+    for (i = 0; i < 16; i++)
+        if (str_eq(word, alias[i][0])) return alias[i][1];
+    return word;
+}
+
 static void byte(int b)
 {
     if (size < CODE_MAX) code[size++] = (u8)b;
@@ -65,6 +80,7 @@ static int value(const char **p, const char *end)
     int i;
     if (!next_word(p, end, w)) return 0;
     if (w[0] >= 'a' && w[0] <= 'z' && !w[1]) { load_var(VAR(w[0])); return 1; }
+    if (w[0] == '\'' && w[1] && w[2] == '\'') { set_eax((u8)w[1]); return 1; }     /* 'w' */
     for (i = 0; w[i]; i++) {
         if (w[i] < '0' || w[i] > '9' || i > 8) return 0;
         n = n * 10 + (w[i] - '0');
@@ -146,8 +162,8 @@ static const char *line(const char *p, const char *end)
         bytes("\x50", 1);
         if (!next_word(&p, end, op) || !value(&p, end)) return T("scrivi: se a < 5", "write: if a < 5");
         bytes("\x48\x89\xC1\x58\x48\x39\xC8", 7);           /* cmp rax, rcx */
-        jump = str_eq(op, "<") ? 0x8D : str_eq(op, ">") ? 0x8E : str_eq(op, "=") ? 0x85 : 0;
-        if (!jump) return T("confronto: < > =", "compare with < > =");
+        jump = str_eq(op, "<") ? 0x8D : str_eq(op, ">") ? 0x8E : str_eq(op, "=") ? 0x85 : str_eq(op, "!=") ? 0x84 : 0;
+        if (!jump) return T("confronto: < > = !=", "compare with < > = !=");
         byte(0x0F); byte(jump);
         blocks[depth].top = -1;
         blocks[depth++].exit = size;
@@ -156,11 +172,38 @@ static const char *line(const char *p, const char *end)
         if (!depth) return T("fine di troppo", "extra end");
         depth--;
         if (blocks[depth].top >= 0) {
-            bytes("\x49\xFF\x8F", 3); word32(blocks[depth].counter);    /* dec [c] */
+            if (blocks[depth].counter >= 0) { bytes("\x49\xFF\x8F", 3); word32(blocks[depth].counter); }  /* dec [c] */
             byte(0xE9); word32(0);
             patch(size - 4, blocks[depth].top);
         }
-        patch(blocks[depth].exit, size);
+        if (blocks[depth].exit >= 0) patch(blocks[depth].exit, size);
+    } else if (str_eq(w, "sempre")) {
+        if (depth == MAX_DEPTH) return T("troppi blocchi annidati", "too many nested blocks");
+        blocks[depth].counter = -1;
+        blocks[depth].top = size;
+        blocks[depth++].exit = -1;
+    } else if (str_eq(w, "tasto") || str_eq(w, "caso") || str_eq(w, "guarda")) {
+        char name[16];
+        if (!next_word(&p, end, name) || name[0] < 'a' || name[0] > 'z' || name[1])
+            return T("manca la variabile", "missing variable");
+        if (str_eq(w, "caso")) {
+            if (!parameters(&p, end, 1)) return T("scrivi: caso r 6", "write: random r 6");
+            syscall_number(6);
+        } else if (str_eq(w, "guarda")) {
+            if (!parameters(&p, end, 2)) return T("scrivi: guarda c x y", "write: look c x y");
+            syscall_number(7);
+        } else syscall_number(4);
+        store_var(VAR(name[0]));
+    } else if (str_eq(w, "aspetta")) {
+        if (!parameters(&p, end, 1)) return T("aspetta quanto?", "wait how long?");
+        syscall_number(5);
+    } else if (str_eq(w, "numero")) {
+        if (!parameters(&p, end, 3)) return T("scrivi: numero x y v", "write: number x y v");
+        bytes("\x4D\x8B\x87", 3);                            /* r8 = colore */
+        word32(COLOR);
+        syscall_number(8);
+    } else if (str_eq(w, "esci")) {
+        syscall_number(0);
     } else if (str_eq(w, "colore")) {
         if (!value(&p, end)) return T("colore da 1 a 6", "color from 1 to 6");
         store_var(COLOR);
@@ -232,15 +275,17 @@ int tig_build(const char *source, char *out)
 }
 
 /* Controlla l'intestazione e avvia il programma. */
-void tig_run(const char *name, const char *data, int len)
+int tig_run(const char *name, const char *data, int len)
 {
     u32 n = 0;
     int i;
     if (len < 9 || data[0] != 'T' || data[1] != 'I' || data[2] != 'G' || data[3] != '1') {
         app_print(T("Non e' un programma .tig", "Not a .tig program"));
-        return;
+        return -1;
     }
     for (i = 0; i < 4; i++) n |= (u32)(u8)data[4 + i] << (i * 8);
-    if (!n || n > (u32)len - 8) { app_print(T("File .tig rovinato", "Damaged .tig file")); return; }
-    if (task_exec(name, (const u8 *)data + 8, n) < 0) app_print(T("Troppe attivita' o memoria esaurita", "Too many tasks or out of memory"));
+    if (!n || n > (u32)len - 8) { app_print(T("File .tig rovinato", "Damaged .tig file")); return -1; }
+    i = task_exec(name, (const u8 *)data + 8, n);
+    if (i < 0) app_print(T("Troppe attivita' o memoria esaurita", "Too many tasks or out of memory"));
+    return i;
 }
