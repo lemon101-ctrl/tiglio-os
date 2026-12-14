@@ -103,6 +103,15 @@ extern u64 kernel_cr3;
 void  paging_init(void);
 void *user_space_create(const u8 *code, u64 size, u64 *cr3);
 
+/* --- Semi --- */
+void semi_start(const char *source);
+void semi_step(int budget);
+void semi_stop(void);
+int  semi_active(void);
+void app_print(const char *text);                                   /* nel terminale */
+void app_rect(long long x, long long y, long long w, long long h, int color);  /* sul disegno */
+extern int layout_it;       /* 1 = tastiera italiana */
+
 /* --- stringhe --- */
 int  str_len(const char *s);
 int  str_eq(const char *a, const char *b);

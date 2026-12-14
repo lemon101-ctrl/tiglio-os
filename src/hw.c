@@ -45,17 +45,42 @@ static const char plain[58] =
 static const char upper[58] =
     "\0\033!@#$%^&*()_+\b\tQWERTYUIOP{}\n\0ASDFGHJKL:\"~\0|ZXCVBNM<>?\0*\0 ";
 
+/* Disposizione italiana. Le lettere accentate diventano quelle semplici:
+   il font non le ha ancora. */
+static const char it_plain[58] =
+    "\0\0331234567890'i\b\tqwertyuiope+\n\0asdfghjkloa\\\0uzxcvbnm,.-\0*\0 ";
+static const char it_upper[58] =
+    "\0\033!\"L$%&/()=?^\b\tQWERTYUIOPe*\n\0ASDFGHJKLoa|\0uZXCVBNM;:_\0*\0 ";
+int layout_it = 1;
+static int altgr;
+
+static char altgr_char(u8 code)
+{
+    if (code == 0x27) return '@';
+    if (code == 0x28) return '#';
+    if (code == 0x1A) return shift ? '{' : '[';
+    if (code == 0x1B) return shift ? '}' : ']';
+    return 0;
+}
+
 static void keyboard(u8 code)
 {
     char c;
     if (code == 0xE0) { extended = 1; return; }
-    if (extended) { extended = 0; return; }
+    if (extended) {
+        extended = 0;
+        if ((code & 0x7F) == 0x38) altgr = !(code & 0x80);
+        return;
+    }
     if (code == 0x2A || code == 0x36) { shift = 1; return; }
     if (code == 0xAA || code == 0xB6) { shift = 0; return; }
     if (code & 0x80) return;
     if (code >= 0x3B && code <= 0x3E) { push_key(EV_F1 + (code - 0x3B), 0); return; }
+    if (layout_it && code == 0x56) { push_key(EV_KEY, shift ? '>' : '<'); return; }
     if (code >= 58) return;
-    c = shift ? upper[code] : plain[code];
+    if (layout_it && altgr) c = altgr_char(code);
+    else if (layout_it) c = shift ? it_upper[code] : it_plain[code];
+    else c = shift ? upper[code] : plain[code];
     if (c == '\t') push_key(EV_TAB, 0);
     else if (c == 27) push_key(EV_ESC, 0);
     else if (c) push_key(EV_KEY, c);

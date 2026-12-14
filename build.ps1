@@ -15,7 +15,7 @@ if ($LASTEXITCODE) { throw 'Errore in user.asm' }
 if ($LASTEXITCODE) { throw 'Errore in isr.asm' }
 
 $objs = @("$out\isr.obj", "$out\user.obj")
-foreach ($name in 'boot', 'hw', 'gfx', 'lib', 'disk', 'mem', 'paging', 'task', 'kernel') {
+foreach ($name in 'boot', 'hw', 'gfx', 'lib', 'disk', 'mem', 'paging', 'task', 'semi', 'kernel') {
     & $cl /nologo /c /O2 /GS- /Gs1000000 /Zl /W3 "/Fo$out\$name.obj" "$root\src\$name.c"
     if ($LASTEXITCODE) { throw "Errore in $name.c" }
     $objs += "$out\$name.obj"

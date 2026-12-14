@@ -16,7 +16,7 @@ typedef struct { const char *title; int x, y, w, h, open; } Window;
 static Window win[APPS] = {
     {"Terminale", 40, 40, 6 * 2 * COLS / 1 + 20, ROWS * 18 + HEAD + 16, 1},
     {"Note",      180, 120, 500, 340, 0},
-    {"Disegno",   120, 90, CW * CELL + 16, CH * CELL + HEAD + 44, 0},
+    {"Disegno",   672, 190,CW * CELL + 16, CH * CELL + HEAD + 44, 0},
     {"Info",      260, 180, 470, 220, 0}
 };
 static int order[APPS] = {ABOUT, PAINT, NOTES, TERM};   /* l'ultima e' davanti */
@@ -30,6 +30,7 @@ static u8 canvas[CH][CW];
 static const u32 palette[6] = {0xffffff, 0x20242b, 0xd9483b, 0x2e9e5b, 0x2f6fd0, 0xf0b429};
 static int brush = 1;
 static BootInfo *boot;
+static char editing[FS_NAME] = "note.txt";  /* file aperto nella finestra Note */
 static u64 note_changed;    /* tick dell'ultima modifica non salvata, 0 = nessuna */
 
 static void save(void)
@@ -182,6 +183,99 @@ static void memory_test(void)
     print(ok ? "Test memoria: OK (1280 blocchi)" : "Test memoria: ERRORE");
 }
 
+/* ---------- Semi ---------- */
+
+void app_print(const char *text) { print(text); }
+
+void app_rect(long long x, long long y, long long w, long long h, int color)
+{
+    long long i, j;
+    if (x < 0 || y < 0 || x >= CW || y >= CH || w <= 0 || h <= 0) return;
+    if (w > CW - x) w = CW - x;
+    if (h > CH - y) h = CH - y;
+    for (j = y; j < y + h; j++)
+        for (i = x; i < x + w; i++) canvas[j][i] = (u8)color;
+}
+
+static const struct { const char *name, *text; } examples[2] = {
+    {"scala.semi",
+     "# una scala di quadrati colorati\n"
+     "pulisci\n"
+     "x = 4\n"
+     "c = 2\n"
+     "ripeti 10\n"
+     "colore c\n"
+     "y = x / 2\n"
+     "rettangolo x y 8 8\n"
+     "x = x + 8\n"
+     "c = c + 1\n"
+     "se c > 6\n"
+     "c = 2\n"
+     "fine\n"
+     "fine\n"
+     "scrivi Disegno pronto\n"},
+    {"conta.semi",
+     "a = 0\n"
+     "ripeti 5\n"
+     "a = a + 1\n"
+     "mostra a\n"
+     "fine\n"}
+};
+
+/* La guida sta in un file: si legge con "guida" o "cat guida.txt".
+   Righe corte, per stare tutta in una schermata del terminale. */
+static const char guide[] =
+    "=== GUIDA DI TIGLIO OS ===\n"
+    "Scrivi un comando e premi Invio.\n"
+    "FINESTRE  F1 terminale F2 note F3 disegno F4 info\n"
+    "          Tab cambia, Esc chiude. Col mouse trascini.\n"
+    "FILE      ls  cat NOME  write NOME testo  rm NOME\n"
+    "          edit NOME apre il file nelle Note (F1 torni)\n"
+    "PROGRAMMI run scala.semi   run conta.semi   stop\n"
+    "          exec ciao | crash | priv | spia\n"
+    "          primes avvia un calcolo, ps lista, kill 1\n"
+    "SISTEMA   mem  memtest  disk  time  clear\n"
+    "          layout it|us  reboot  shutdown\n"
+    "SEMI, un comando per riga:\n"
+    "  a = 1    a = a + 1    mostra a    scrivi ciao\n"
+    "  ripeti 5 ... fine     se a < 3 ... fine\n"
+    "  colore 3   punto x y   rettangolo x y largo alto\n"
+    "  pulisci        (foglio: 96 x 60, colori 1-6)\n";
+
+static void create_guide(void)
+{
+    File *f;
+    if (fs_find("guida.txt")) return;
+    f = fs_create("guida.txt");
+    if (!f) return;
+    str_copy(f->data, guide, FS_SIZE);
+    f->len = str_len(f->data);
+    save();
+}
+
+static void restore_examples(void)
+{
+    int i;
+    for (i = 0; i < 2; i++) {
+        File *f;
+        if (fs_find(examples[i].name)) continue;    /* non tocca i tuoi file */
+        f = fs_create(examples[i].name);
+        if (!f) continue;
+        str_copy(f->data, examples[i].text, FS_SIZE);
+        f->len = str_len(f->data);
+    }
+    save();
+}
+
+static void run_file(const char *name)
+{
+    File *f = fs_find(name);
+    if (!f) { print("File non trovato"); return; }
+    bring_front(PAINT);
+    bring_front(TERM);
+    semi_start(f->data);
+}
+
 /* programmi in ring 3, definiti in user.asm */
 extern u8 ciao_start[], ciao_end[], crash_start[], crash_end[];
 extern u8 priv_start[], priv_end[], spia_start[], spia_end[];
@@ -221,6 +315,7 @@ static void run(char *cmd)
         print("open notes|paint|about   disk  reboot  shutdown");
         print("primes  ps  kill N  memtest");
         print("exec ciao|crash|priv|spia");
+        print("edit FILE  run FILE  stop  esempi  layout it|us");
         print("F1 terminale  F2 note  F3 disegno  F4 info  Esc chiudi");
     } else if (str_eq(cmd, "clear")) {
         rows_used = 0;
@@ -243,6 +338,27 @@ static void run(char *cmd)
         int id = task_create("primi", primes_task);
         if (id < 0) print("Troppe attivita' o memoria esaurita");
         else print_value("Avviata l'attivita' ", id, "");
+    } else if (str_eq(cmd, "edit")) {
+        if (!*arg || str_len(arg) >= FS_NAME || !fs_create(arg)) { print("Uso: edit FILE"); return; }
+        str_copy(editing, arg, FS_NAME);
+        win[NOTES].title = editing;
+        bring_front(NOTES);
+    } else if (str_eq(cmd, "run")) {
+        run_file(arg);
+    } else if (str_eq(cmd, "stop")) {
+        semi_stop();
+        print("Semi: fermato");
+    } else if (str_eq(cmd, "guida")) {
+        create_guide();
+        f = fs_find("guida.txt");
+        if (f) { rows_used = 0; print(f->data); }
+    } else if (str_eq(cmd, "esempi")) {
+        restore_examples();
+        print("Esempi: scala.semi, conta.semi");
+    } else if (str_eq(cmd, "layout")) {
+        if (str_eq(arg, "it")) layout_it = 1;
+        else if (str_eq(arg, "us")) layout_it = 0;
+        print(layout_it ? "Tastiera italiana" : "Tastiera americana");
     } else if (str_eq(cmd, "exec")) {
         exec(arg);
     } else if (str_eq(cmd, "ps")) {
@@ -322,11 +438,11 @@ static void key_event(KeyEvent *e)
             line[line_len] = 0;
         }
     } else if (top == NOTES) {
-        File *f = fs_create("note.txt");
+        File *f = fs_create(editing);
         if (!f) return;
         note_changed = ticks ? ticks : 1;
         if (e->ch == '\b') { if (f->len) f->data[--f->len] = 0; }
-        else if (f->len < 600) { f->data[f->len++] = e->ch; f->data[f->len] = 0; }
+        else if (f->len < FS_SIZE - 1) { f->data[f->len++] = e->ch; f->data[f->len] = 0; }
     } else if (top == PAINT) {
         if (e->ch >= '1' && e->ch <= '6') brush = e->ch - '1';
         if (e->ch == 'c') memset(canvas, 0, sizeof(canvas));
@@ -395,14 +511,22 @@ static void draw_window(int id, int active)
         if (active && (ticks / 50) % 2 == 0)
             gfx_rect(x + 34 + line_len * 12, y + 8 + rows_used * 18, 10, 14, 0x7fd99a);
     } else if (id == NOTES) {
-        File *f = fs_find("note.txt");
-        int cx = 0, cy = 0;
-        for (i = 0; f && i < f->len; i++) {
-            if (f->data[i] == '\n' || cx == 40) { cx = 0; cy++; if (f->data[i] == '\n') continue; }
-            if (cy < 16) gfx_char(x + 10 + cx * 12, y + 10 + cy * 18, f->data[i], 0x20242b, 2);
+        File *f = fs_find(editing);
+        int cx = 0, cy = 0, first, total = 0;
+        for (i = 0; f && i < f->len; i++) {          /* conta le righe a schermo */
+            if (f->data[i] == '\n') { cx = 0; total++; continue; }
+            if (cx == 40) { cx = 0; total++; }
             cx++;
         }
-        if (active && cy < 16) gfx_rect(x + 10 + cx * 12, y + 10 + cy * 18, 2, 14, 0x20242b);
+        first = total > 15 ? total - 15 : 0;         /* si vede sempre il fondo */
+        cx = 0;
+        for (i = 0; f && i < f->len; i++) {
+            if (f->data[i] == '\n') { cx = 0; cy++; continue; }
+            if (cx == 40) { cx = 0; cy++; }
+            if (cy >= first) gfx_char(x + 10 + cx * 12, y + 10 + (cy - first) * 18, f->data[i], 0x20242b, 2);
+            cx++;
+        }
+        if (active) gfx_rect(x + 10 + cx * 12, y + 10 + (cy - first) * 18, 2, 14, 0x20242b);
     } else if (id == PAINT) {
         gfx_rect(x + 8, y, CW * CELL, CH * CELL, palette[0]);
         for (j = 0; j < CH; j++)
@@ -414,7 +538,7 @@ static void draw_window(int id, int active)
         }
         gfx_text(x + 200, y + CH * CELL + 14, "1-6 colore, c pulisci", 0x20242b, 2);
     } else {
-        gfx_text(x + 20, y + 20, "Tiglio OS 0.4", 0x2f6f48, 4);
+        gfx_text(x + 20, y + 20, "Tiglio OS 0.5", 0x2f6f48, 4);
         gfx_text(x + 20, y + 72, "Un sistema operativo da zero.", 0x20242b, 2);
         gfx_text(x + 20, y + 100, "Open source, licenza MIT.", 0x20242b, 2);
         gfx_text(x + 20, y + 128, "Nessun account, nessuna raccolta", 0x20242b, 2);
@@ -463,16 +587,18 @@ void kernel_main(BootInfo *bi)
     mouse_x = screen_w / 2;
     mouse_y = screen_h / 2;
 
-    print("Benvenuto in Tiglio OS 0.4");
+    print("Benvenuto in Tiglio OS 0.5");
     print("Scrivi help per i comandi");
 
     if (!disk_init()) {             /* primo avvio o nessun disco */
         f = fs_create("leggimi.txt");
         str_copy(f->data, "Benvenuto in Tiglio OS!", FS_SIZE);
         f->len = str_len(f->data);
-        save();
+        restore_examples();
     }
     print(disk_text());
+    create_guide();
+    print("Scrivi guida per imparare a usare Tiglio");
 
     mem_init(bi->heap_base, bi->heap_size);
     paging_init();
@@ -488,6 +614,7 @@ void kernel_main(BootInfo *bi)
         if (note_changed && ticks - note_changed >= 100) save();   /* dopo 1 s di pausa */
         if (ticks - last >= 3) {             /* circa 33 fotogrammi al secondo */
             last = ticks;
+            semi_step(500);                  /* il programma Semi avanza a ogni fotogramma */
             mouse_update();
             draw();
         }

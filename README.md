@@ -5,7 +5,7 @@ A tiny operating system written from scratch, for learning and for fun.
 
 ![Tiglio OS](docs/screenshot.png)
 
-**Status: early prototype (0.4).** It runs in a virtual machine.
+**Status: early prototype (0.5).** It runs in a virtual machine.
 
 ## What it does
 
@@ -18,6 +18,8 @@ A tiny operating system written from scratch, for learning and for fun.
 - Kernel memory allocator (`mem`, `memtest`)
 - Preemptive round-robin multitasking, up to 8 tasks (`primes`, `ps`, `kill N`)
 - User programs run in ring 3 with their own page tables; a faulty one is stopped and the system keeps running (`exec ciao|crash|priv|spia`). Kernel tasks still share memory
+- Semi, a tiny built-in language to draw and print (`run scala.semi`), editable with `edit FILE`
+- Italian and US keyboard layouts (`layout it|us`), built-in guide (`guida`)
 - No network, no accounts, no data collection
 
 ## Run it (Windows)
@@ -34,13 +36,13 @@ Files are stored in `build\data.vdi`: rebuilding keeps it, deleting it starts ov
 Do not boot it on real hardware: it has only been tested in VirtualBox.
 
 Type `help` in the terminal. Keys: F1-F4 open apps, Tab switches, Esc closes.
-The keyboard layout is US for now.
+The keyboard layout is Italian by default.
 
 ## Roadmap
 
 1. Load programs from disk
-2. Italian keyboard layout, Linux and macOS builds
-3. A small programming language to write apps inside Tiglio
+2. Linux and macOS builds
+3. More Semi: mouse input, animation, saving drawings
 
 ## License
 
