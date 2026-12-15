@@ -8,7 +8,7 @@
 #define MSS_OUT    1400
 #define MAX_TABS   4
 #define TAB_W      210
-#define MAX_SHEETS 3
+#define MAX_SHEETS 5
 
 static char page[PAGE_MAX + 1];
 static int page_len;
@@ -21,7 +21,7 @@ typedef struct {
 } Tab;
 static Tab tabs[MAX_TABS];
 static Tab *tab = tabs;
-static int tab_count = 1, tab_now, visible = 20;
+static int tab_count = 1, tab_now, visible = 20, view_width = 1000, view_height = 500;
 
 /* cio' che si sta scaricando */
 enum { GET_PAGE, GET_SHEET, GET_IMAGE, GET_FILE };
@@ -42,7 +42,7 @@ static int state;
 static u32 peer, snd_seq, rcv_next;
 static u16 port = 40000;
 static u64 last_activity, retry_at;
-static char request[640];
+static char request[1100];
 static int request_len, request_done;
 static int secure;
 static u16 remote = 80;
@@ -81,7 +81,7 @@ static void show_page(void)
 {
     Doc *d = &job_tab->doc;
     doc_clear(d);
-    html_render(d, html, job_tab->current);
+    doc_build(d, html, job_tab->current, view_width);
     job_tab->top = 0;
     kfree(html);
     html = 0;
@@ -137,10 +137,11 @@ static void finish(void)
     } else if (was == GET_IMAGE) {
         Image *im = &job_tab->doc.images[image_job];
         if (code == 200) {
-            int iw = im->want_w, ih = 0;
-            im->pixels = img_load((u8 *)body, n, TEXT_W - 40, 460, &iw, &ih);
+            int iw = 0, ih = 0;
+            im->pixels = img_load((u8 *)body, n, 900, 700, &iw, &ih);
             im->w = iw;
             im->h = ih;
+            if (im->pixels) doc_layout(&job_tab->doc, job_tab->doc.layout_w);
         }
     } else if (was == GET_SHEET) {
         if (code == 200) css_add(body, n);
@@ -407,8 +408,8 @@ void web_open(const char *text)
 
 void web_scroll(int n)
 {
-    int max = tab->doc.count - visible + 2;
-    tab->top += n;
+    int max = tab->doc.height - view_height + 20;
+    tab->top += n * 26;
     if (tab->top > max) tab->top = max;
     if (tab->top < 0) tab->top = 0;
 }
@@ -418,8 +419,8 @@ void web_key(int type, char c)
     if (type == EV_F8) select_tab((tab_now + 1) % tab_count);
     else if (type == EV_UP) web_scroll(-3);
     else if (type == EV_DOWN) web_scroll(3);
-    else if (type == EV_PGUP) web_scroll(-(visible - 3));
-    else if (type == EV_PGDN) web_scroll(visible - 3);
+    else if (type == EV_PGUP) web_scroll(-(view_height / 26 - 2));
+    else if (type == EV_PGDN) web_scroll(view_height / 26 - 2);
     else if (type != EV_KEY) return;
     else if (c == '\n') {
         web_open(bar);
@@ -480,64 +481,78 @@ static void draw_start(int x, int y, int w, int h)
     }
 }
 
-static int light(u32 c) { return (int)(((c >> 16) & 255) * 3 + ((c >> 8) & 255) * 6 + (c & 255)) / 10; }
-
-/* Il colore chiesto dalla pagina, se si legge sul suo sfondo. */
-static u32 readable(u32 color, u32 back, int link)
+/* Zona cliccabile di un link: le parole vicine della stessa riga si uniscono. */
+static int hl, hx, hy, hw, hh;
+static void link_flush(void)
 {
-    int d = light(color) - light(back);
-    if (d > 90 || d < -90) return color;
-    if (light(back) > 140) return link ? 0x1a5fd0 : 0x202428;
-    return 0xffffff;
+    if (hl) ui_hit(hx, hy, hw, hh, W_LINK + hl);
+    hl = 0;
+}
+static void link_add(int link, int x, int y, int w, int h)
+{
+    if (hl == link && hy == y && x <= hx + hw + 14) { hw = x + w - hx; if (h > hh) hh = h; return; }
+    link_flush();
+    hl = link; hx = x; hy = y; hw = w; hh = h;
+}
+
+static void draw_border(const Item *it, int x, int y)
+{
+    int w = it->w, h = it->h, r = it->radius, t = it->bw[0], rt = it->bw[1], b = it->bw[2], l = it->bw[3];
+    u32 bg = it->color != NOCOLOR ? it->color : it->color3;
+    if (r > 0 && (t || rt || b || l)) {
+        int ir = r - (t > l ? t : l);
+        gfx_round(x, y, w, h, r, it->color2, 255);
+        gfx_round(x + l, y + t, w - l - rt, h - t - b, ir > 0 ? ir : 0, bg, 255);
+        return;
+    }
+    if (it->color != NOCOLOR) gfx_round(x, y, w, h, r, it->color, 255);
+    if (t) gfx_rect(x, y, w, t, it->color2);
+    if (b) gfx_rect(x, y + h - b, w, b, it->color2);
+    if (l) gfx_rect(x, y, l, h, it->color2);
+    if (rt) gfx_rect(x + w - rt, y, rt, h, it->color2);
 }
 
 static void draw_document(int x, int py, int w, int bottom)
 {
     Doc *d = &tab->doc;
-    int left = x + (w - TEXT_W) / 2 + 12, ly = py + 12, i;
+    int i, view = bottom - py;
+    u32 back = d->page_bg;
 
-    gfx_rect(x, py, w, bottom - py, d->page_bg);
-    visible = (bottom - py) / 26;
-    for (i = tab->top; i <= d->count && ly < bottom; i++) {
-        Line *l = &d->line[i];
-        int j = 0, px = left, step = l->flags & L_TITLE ? 34 : 23, lw = 0;
-        if (l->flags & L_IMAGE) {
-            Image *im = &d->images[l->image];
-            if (im->pixels) {
-                int ix = l->flags & L_CENTER ? x + (w - im->w) / 2 : left;
-                gfx_image(ix, ly + 2, im->w, im->h, im->pixels);
-                if (im->link) ui_hit(ix, ly + 2, im->w, im->h, W_LINK + im->link);
-                ly += im->h + 10;
-            } else if (!im->tried) {                        /* posto in attesa */
-                gfx_round(left, ly + 2, 120, 70, 8, 0xeef0f2, 255);
-                ly += 80;
-            }
-            continue;
+    gfx_rect(x, py, w, view, back);
+    view_height = view;
+    view_h = view;
+    if (!d->items) return;
+    view_width = w - 14;
+    if (d->dom && d->layout_w != view_width) doc_layout(d, view_width);
+    if (tab->top > d->height - view + 20) tab->top = d->height - view + 20;
+    if (tab->top < 0) tab->top = 0;
+    hl = 0;
+    for (i = 0; i < d->count; i++) {
+        const Item *it = &d->items[i];
+        int sy = py + it->y - tab->top, sx = x + it->x;
+        if (it->type == I_GROUP) continue;
+        if (sy > bottom || sy + it->h < py) continue;
+        if (it->type == I_RECT) draw_border(it, sx, sy);
+        else if (it->type == I_TEXT) {
+            const char *s = d->text + it->text;
+            ui_text(sx, sy, s, it->color, it->font);
+            if (it->link) {
+                int over = ui_hover(sx, sy, it->w, it->h);
+                if ((it->flags & IF_UNDERLINE) || over) gfx_rect(sx, sy + it->h - 4, it->w, 1, it->color);
+                link_add(it->link, sx, sy, it->w, it->h);
+            } else if (it->flags & IF_UNDERLINE) gfx_rect(sx, sy + it->h - 4, it->w, 1, it->color);
+        } else if (it->type == I_IMAGE) {
+            Image *im = it->aux >= 0 ? &d->images[it->aux] : 0;
+            if (im && im->pixels) gfx_image_scaled(sx, sy, it->w, it->h, im->pixels, im->w, im->h);
+            else gfx_round(sx, sy, it->w, it->h, 6, 0xeceff1, 255);
+            if (it->link) { link_flush(); ui_hit(sx, sy, it->w, it->h, W_LINK + it->link); }
         }
-        if (l->bg) gfx_rect(x + (w - TEXT_W) / 2, ly - 2, TEXT_W, step + 2, l->bg & 0xffffff);
-        for (j = 0; l->text[j]; j++)
-            lw += ui_char_width(l->text[j], l->flags & L_TITLE ? F_TITLE : l->attr[j] & A_BOLD ? F_BOLD : F_BODY);
-        if (l->flags & L_CENTER) px = x + (w - lw) / 2;
-        for (j = 0; l->text[j];) {
-            int link = l->link[j], from = px, k = j, run = 0;
-            if (link) {                                     /* tutto il link insieme */
-                for (; l->text[k] && l->link[k] == link; k++)
-                    run += ui_char_width(l->text[k], l->flags & L_TITLE ? F_TITLE : l->attr[k] & A_BOLD ? F_BOLD : F_BODY);
-                if (ui_hover(px, ly, run, step)) gfx_rect(px, ly + step - 4, run, 1, 0x1a5fd0);
-            } else k = j + 1;
-            for (; j < k; j++) {
-                int font = l->flags & L_TITLE ? F_TITLE : l->attr[j] & A_BOLD ? F_BOLD : F_BODY;
-                u32 color = l->color[j] ? d->colors[l->color[j]] : link ? 0x1a5fd0 : d->text_color;
-                px += ui_char(px, ly, l->text[j], readable(color, l->bg ? l->bg & 0xffffff : d->page_bg, link), font);
-            }
-            if (link) ui_hit(from, ly, px - from, step, W_LINK + link);
-        }
-        ly += l->text[0] ? step : 12;
     }
-    if (d->count > visible) {                               /* barra di scorrimento */
-        int track = bottom - py - 16, size = track * visible / (d->count + 1);
+    link_flush();
+    if (d->height > view) {                                 /* barra di scorrimento */
+        int track = view - 16, size = track * view / d->height;
         if (size < 30) size = 30;
-        gfx_round(x + w - 12, py + 8 + (track - size) * tab->top / (d->count - visible + 2), 6, size, 3, 0xc4c9d0, 255);
+        gfx_round(x + w - 10, py + 8 + (track - size) * tab->top / (d->height - view + 20 > 0 ? d->height - view + 20 : 1), 6, size, 3, 0x9aa1ab, 200);
     }
 }
 

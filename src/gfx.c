@@ -222,6 +222,24 @@ void gfx_image(int x, int y, int w, int h, const u32 *p)
     }
 }
 
+/* Immagine portata a w x h (punto piu' vicino), solo la parte visibile. */
+void gfx_image_scaled(int x, int y, int w, int h, const u32 *p, int sw, int sh)
+{
+    int i, j, i0 = 0, i1 = w, j0 = 0, j1 = h;
+    if (w <= 0 || h <= 0 || sw <= 0 || sh <= 0) return;
+    if (x + i0 < cx0) i0 = cx0 - x;
+    if (x + i1 > cx1) i1 = cx1 - x;
+    if (y + j0 < cy0) j0 = cy0 - y;
+    if (y + j1 > cy1) j1 = cy1 - y;
+    for (j = j0; j < j1; j++) {
+        const u32 *row = p + (int)((long long)j * sh / h) * sw;
+        for (i = i0; i < i1; i++) {
+            u32 c = row[(int)((long long)i * sw / w)];
+            dot(x + i, y + j, c & 0xffffff, (int)(c >> 24));
+        }
+    }
+}
+
 void gfx_copy(int x, int y, int w, int h, const u32 *p)
 {
     int i, j;
