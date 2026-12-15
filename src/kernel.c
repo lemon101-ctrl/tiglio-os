@@ -275,6 +275,9 @@ static void app_push(int key)
     if (next != app_tail) { app_keys[app_head] = key; app_head = next; }
 }
 
+static int wallpaper;
+int app_theme(void) { return wallpaper; }
+
 int app_event(void)
 {
     int key;

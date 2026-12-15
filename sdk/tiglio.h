@@ -32,6 +32,13 @@ static int  tg_key(void) { return (int)tg_syscall(101, 0, 0, 0); }              
 static long long tg_ticks(void) { return tg_syscall(103, 0, 0, 0); }             /* centesimi di secondo */
 static void tg_sleep(int hundredths) { tg_syscall(5, hundredths, 0, 0); }
 static int  tg_random(int n) { return (int)tg_syscall(6, n, 0, 0); }              /* da 0 a n-1 */
+/* Il tema scelto nelle Impostazioni e il suo colore principale: usalo per i pulsanti. */
+static int  tg_theme(void) { return (int)tg_syscall(107, 0, 0, 0); }
+static unsigned tg_accent(void)
+{
+    static const unsigned accent[4] = {0x178a5e, 0x2f6fd0, 0xd97706, 0x7c3aed};
+    return accent[tg_theme() & 3];
+}
 static int  tg_italian(void) { return (int)tg_syscall(106, 0, 0, 0); }
 static void tg_save(const void *data, int len) { tg_syscall(104, (long long)data, len, 0); }  /* max 2047 byte */
 static int  tg_load(void *data, int max) { return (int)tg_syscall(105, (long long)data, max, 0); }

@@ -525,6 +525,7 @@ void html_render(Doc *d, const char *html, const char *base)
 {
     const char *p;
     int skip = 0, in_title = 0;
+    char skip_tag[12];
 
     doc = d;
     depth = column = width = link_now = 0;
@@ -564,8 +565,23 @@ void html_render(Doc *d, const char *html, const char *base)
                 name[i] = lower(tag[i]);
             name[i] = 0;
             p = *end ? end + 1 : end;
-            if (in_list(name, " script style svg select noscript template iframe ")) { skip = !closing && end[-1] != '/'; continue; }
-            if (skip || !name[0]) continue;
+            if (skip) {                                 /* si esce solo dalla chiusura dello stesso tag */
+                if (closing && str_eq(name, skip_tag)) skip = 0;
+                continue;
+            }
+            if (in_list(name, " script style svg select noscript template iframe ")) {
+                if (!closing && end[-1] != '/') {
+                    skip = 1;
+                    str_copy(skip_tag, name, 12);
+                    if (str_eq(name, "script") || str_eq(name, "style")) {      /* contenuto grezzo, anche con "<" dentro */
+                        const char *q;
+                        for (q = p; *q && !(q[0] == '<' && q[1] == '/' && starts(q + 2, name)); q++) ;
+                        p = q;
+                    }
+                }
+                continue;
+            }
+            if (!name[0]) continue;
             if (str_eq(name, "title")) { in_title = !closing; continue; }
             if (in_list(name, " br p div li tr h1 h2 h3 h4 h5 h6 ul ol hr table section article nav header footer form center blockquote pre dt dd main aside "))
                 break_line();

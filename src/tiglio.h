@@ -208,6 +208,7 @@ u32 *img_load(const u8 *data, int len, int max_w, int max_h, int *w, int *h);
 #define APP_W 640
 #define APP_H 400
 void app_present(const u32 *pixels);
+int  app_theme(void);                   /* sfondo scelto nelle Impostazioni, 0-3 */
 int  app_event(void);                   /* tasto, 0 se nessuno */
 long long app_mouse(void);              /* x | y<<16 | pulsanti<<32 */
 void app_save(const char *program, const u8 *data, int len);
