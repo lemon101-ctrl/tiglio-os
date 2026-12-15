@@ -8,7 +8,7 @@
 #define MSS_OUT    1400
 #define MAX_TABS   4
 #define TAB_W      210
-#define MAX_SHEETS 3
+#define MAX_SHEETS 5
 
 static char page[PAGE_MAX + 1];
 static int page_len;
@@ -21,7 +21,7 @@ typedef struct {
 } Tab;
 static Tab tabs[MAX_TABS];
 static Tab *tab = tabs;
-static int tab_count = 1, tab_now, visible = 20;
+static int tab_count = 1, tab_now, visible = 20, view_width = 1000, view_height = 500;
 
 /* cio' che si sta scaricando */
 enum { GET_PAGE, GET_SHEET, GET_IMAGE, GET_FILE };
@@ -42,7 +42,7 @@ static int state;
 static u32 peer, snd_seq, rcv_next;
 static u16 port = 40000;
 static u64 last_activity, retry_at;
-static char request[640];
+static char request[1100];
 static int request_len, request_done;
 static int secure;
 static u16 remote = 80;
@@ -81,10 +81,132 @@ static void show_page(void)
 {
     Doc *d = &job_tab->doc;
     doc_clear(d);
-    html_render(d, html, job_tab->current);
+    doc_build(d, html, job_tab->current, view_width);
     job_tab->top = 0;
     kfree(html);
     html = 0;
+}
+
+/* ---------- download di file ---------- */
+
+static int header_get(const char *name, char *out, int max)
+{
+    const char *p;
+    int n = str_len(name), k = 0;
+    out[0] = 0;
+    for (p = page; *p; p++)
+        if ((p == page || p[-1] == '\n') && starts(p, name) && p[n] == ':') {
+            for (p += n + 1; *p == ' '; p++) ;
+            while (*p && *p != '\r' && *p != '\n' && k < max - 1) out[k++] = *p++;
+            out[k] = 0;
+            return 1;
+        }
+    return 0;
+}
+
+static int is_download(const char *ctype, const char *disp)
+{
+    static const char *const ext[] = {".exe", ".msi", ".zip", ".7z", ".rar", ".tar", ".gz", ".tgz", ".iso", ".bin", ".tig", ".pdf",
+                                      ".apk", ".dmg", ".deb", ".rpm", ".jpg", ".jpeg", ".png", ".gif", ".mp3", ".mp4", ".wav", ".dll"};
+    int i, k, end = 0;
+    for (i = 0; disp[i]; i++)
+        if (starts(disp + i, "attachment")) return 1;
+    while (request_url[end] && request_url[end] != '?' && request_url[end] != '#') end++;
+    for (k = 0; k < (int)(sizeof(ext) / sizeof(ext[0])); k++) {          /* alcuni siti danno tutto come text/plain */
+        int n = str_len(ext[k]);
+        if (end >= n && url_starts(request_url + end - n, ext[k]) && request_url[end - n + n] == request_url[end]) return 1;
+    }
+    if (!ctype[0] || starts(ctype, "text/") || starts(ctype, "application/xhtml") ||
+        starts(ctype, "application/json") || starts(ctype, "application/xml")) return 0;
+    return 1;
+}
+
+/* Nome del file: dall'intestazione o dall'indirizzo, solo caratteri semplici, al massimo 16. */
+static void download_name(char *out, const char *disp)
+{
+    char raw[96];
+    const char *p = 0;
+    int i, n = 0, len;
+    for (i = 0; disp[i]; i++)
+        if (starts(disp + i, "filename=")) { p = disp + i + 9; break; }
+    if (p) {
+        if (*p == '"') p++;
+        while (*p && *p != '"' && *p != ';' && n < 95) raw[n++] = *p++;
+    } else {
+        const char *u = request_url, *last = u;
+        for (; *u && *u != '?' && *u != '#'; u++)
+            if (*u == '/') last = u + 1;
+        while (last < u && n < 95) raw[n++] = *last++;
+    }
+    raw[n] = 0;
+    len = 0;
+    for (i = 0; i < n; i++) {
+        char c = raw[i];
+        if (c == '/' || c == '\\') { len = 0; continue; }
+        out[len++] = (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '.' || c == '-' ? c : '_';
+        if (len > 90) break;
+    }
+    out[len] = 0;
+    if (!len) { str_copy(out, "download", 16); return; }
+    if (len > 16) {                                         /* si tiene la fine, con l'estensione */
+        char tail[8];
+        memcpy(tail, out + len - 6, 7);
+        out[9] = '~';
+        memcpy(out + 10, tail, 7);
+    }
+}
+
+/* Una pagina con l'esito, al posto del documento. */
+static void notice(const char *title, const char *line)
+{
+    kfree(html);
+    html = kmalloc(1200);
+    if (!html) return;
+    html[0] = 0;
+    append(html, "<html><body style=\"background:#f6f8f7;font-family:sans-serif\"><div style=\"max-width:560px;margin:70px auto;padding:28px;"
+                 "background:#fff;border-radius:16px;border:1px solid #dfe5e2\"><h1>", 1200);
+    append(html, title, 1200);
+    append(html, "</h1><p>", 1200);
+    append(html, line, 1200);
+    append(html, "</p></div></body></html>", 1200);
+    css_reset();
+    show_page();
+}
+
+static void save_download(const char *body, int n)
+{
+    char name[24], disp[160], entry[32], line[300], size[16], total[16];
+    int length = 0, i;
+    header_get("content-disposition", disp, sizeof(disp));
+    download_name(name, disp);
+    if (header_get("content-length", total, sizeof(total)))
+        for (i = 0; total[i] >= '0' && total[i] <= '9'; i++) length = length * 10 + total[i] - '0';
+    if (length > APP_MAX || n > APP_MAX) {
+        line[0] = 0;
+        append(line, name, sizeof(line));
+        append(line, T(" e' troppo grande: per ora i file scaricati possono pesare al massimo 255 KB.",
+                       " is too big: downloaded files can be 255 KB at most for now."), sizeof(line));
+        notice(T("Download non riuscito", "Download failed"), line);
+        return;
+    }
+    str_copy(entry, "dl:", sizeof(entry));
+    append(entry, name, sizeof(entry));
+    if (!apps_install(entry, "dl", (const u8 *)body, n)) {
+        notice(T("Download non riuscito", "Download failed"),
+               T("Non c'e' piu' spazio: disinstalla un'app o cancella un download.",
+                 "There is no space left: uninstall an app or delete a download."));
+        return;
+    }
+    str_num(size, (n + 1023) / 1024, 1);
+    line[0] = 0;
+    append(line, name, sizeof(line));
+    append(line, " (", sizeof(line));
+    append(line, size, sizeof(line));
+    append(line, " KB). ", sizeof(line));
+    append(line, T("Si trova nei download: scrivi downloads nel terminale. Se e' un programma .tig, aprilo con: open ",
+                   "It is in your downloads: type downloads in the terminal. If it is a .tig program, open it with: open "), sizeof(line));
+    append(line, entry, sizeof(line));
+    notice(T("Download completato", "Download complete"), line);
 }
 
 static void next_sheet(void)
@@ -137,15 +259,22 @@ static void finish(void)
     } else if (was == GET_IMAGE) {
         Image *im = &job_tab->doc.images[image_job];
         if (code == 200) {
-            int iw = im->want_w, ih = 0;
-            im->pixels = img_load((u8 *)body, n, TEXT_W - 40, 460, &iw, &ih);
+            int iw = 0, ih = 0;
+            im->pixels = img_load((u8 *)body, n, 900, 700, &iw, &ih);
             im->w = iw;
             im->h = ih;
+            if (im->pixels) doc_layout(&job_tab->doc, job_tab->doc.layout_w);
         }
     } else if (was == GET_SHEET) {
         if (code == 200) css_add(body, n);
         next_sheet();
     } else {
+        {
+            char ctype[64], disp[160];
+            header_get("content-type", ctype, sizeof(ctype));
+            header_get("content-disposition", disp, sizeof(disp));
+            if (code == 200 && is_download(ctype, disp)) { save_download(body, n); return; }
+        }
         job_tab->status = code != 200 ? T("Il sito ha risposto con un errore", "The site answered with an error") : "";
         kfree(html);
         html = kmalloc(n + 1);
@@ -407,8 +536,8 @@ void web_open(const char *text)
 
 void web_scroll(int n)
 {
-    int max = tab->doc.count - visible + 2;
-    tab->top += n;
+    int max = tab->doc.height - view_height + 20;
+    tab->top += n * 26;
     if (tab->top > max) tab->top = max;
     if (tab->top < 0) tab->top = 0;
 }
@@ -418,8 +547,8 @@ void web_key(int type, char c)
     if (type == EV_F8) select_tab((tab_now + 1) % tab_count);
     else if (type == EV_UP) web_scroll(-3);
     else if (type == EV_DOWN) web_scroll(3);
-    else if (type == EV_PGUP) web_scroll(-(visible - 3));
-    else if (type == EV_PGDN) web_scroll(visible - 3);
+    else if (type == EV_PGUP) web_scroll(-(view_height / 26 - 2));
+    else if (type == EV_PGDN) web_scroll(view_height / 26 - 2);
     else if (type != EV_KEY) return;
     else if (c == '\n') {
         web_open(bar);
@@ -480,64 +609,82 @@ static void draw_start(int x, int y, int w, int h)
     }
 }
 
-static int light(u32 c) { return (int)(((c >> 16) & 255) * 3 + ((c >> 8) & 255) * 6 + (c & 255)) / 10; }
-
-/* Il colore chiesto dalla pagina, se si legge sul suo sfondo. */
-static u32 readable(u32 color, u32 back, int link)
+/* Zona cliccabile di un link: le parole vicine della stessa riga si uniscono. */
+static int hl, hx, hy, hw, hh;
+static void link_flush(void)
 {
-    int d = light(color) - light(back);
-    if (d > 90 || d < -90) return color;
-    if (light(back) > 140) return link ? 0x1a5fd0 : 0x202428;
-    return 0xffffff;
+    if (hl) ui_hit(hx, hy, hw, hh, W_LINK + hl);
+    hl = 0;
+}
+static void link_add(int link, int x, int y, int w, int h)
+{
+    if (hl == link && hy == y && x <= hx + hw + 14) { hw = x + w - hx; if (h > hh) hh = h; return; }
+    link_flush();
+    hl = link; hx = x; hy = y; hw = w; hh = h;
+}
+
+static void draw_border(const Item *it, int x, int y)
+{
+    int w = it->w, h = it->h, r = it->radius, t = it->bw[0], rt = it->bw[1], b = it->bw[2], l = it->bw[3];
+    u32 bg = it->color != NOCOLOR ? it->color : it->color3;
+    if (it->color2 == NOCOLOR) {                            /* bordo trasparente: resta solo lo sfondo */
+        if (it->color != NOCOLOR) gfx_round(x, y, w, h, r, it->color, 255);
+        return;
+    }
+    if (r > 0 && (t || rt || b || l)) {
+        int ir = r - (t > l ? t : l);
+        gfx_round(x, y, w, h, r, it->color2, 255);
+        gfx_round(x + l, y + t, w - l - rt, h - t - b, ir > 0 ? ir : 0, bg, 255);
+        return;
+    }
+    if (it->color != NOCOLOR) gfx_round(x, y, w, h, r, it->color, 255);
+    if (t) gfx_rect(x, y, w, t, it->color2);
+    if (b) gfx_rect(x, y + h - b, w, b, it->color2);
+    if (l) gfx_rect(x, y, l, h, it->color2);
+    if (rt) gfx_rect(x + w - rt, y, rt, h, it->color2);
 }
 
 static void draw_document(int x, int py, int w, int bottom)
 {
     Doc *d = &tab->doc;
-    int left = x + (w - TEXT_W) / 2 + 12, ly = py + 12, i;
+    int i, view = bottom - py;
+    u32 back = d->page_bg;
 
-    gfx_rect(x, py, w, bottom - py, d->page_bg);
-    visible = (bottom - py) / 26;
-    for (i = tab->top; i <= d->count && ly < bottom; i++) {
-        Line *l = &d->line[i];
-        int j = 0, px = left, step = l->flags & L_TITLE ? 34 : 23, lw = 0;
-        if (l->flags & L_IMAGE) {
-            Image *im = &d->images[l->image];
-            if (im->pixels) {
-                int ix = l->flags & L_CENTER ? x + (w - im->w) / 2 : left;
-                gfx_image(ix, ly + 2, im->w, im->h, im->pixels);
-                if (im->link) ui_hit(ix, ly + 2, im->w, im->h, W_LINK + im->link);
-                ly += im->h + 10;
-            } else if (!im->tried) {                        /* posto in attesa */
-                gfx_round(left, ly + 2, 120, 70, 8, 0xeef0f2, 255);
-                ly += 80;
-            }
-            continue;
+    gfx_rect(x, py, w, view, back);
+    view_height = view;
+    view_h = view;
+    if (!d->items) return;
+    view_width = w - 14;
+    if (d->dom && d->layout_w != view_width) doc_layout(d, view_width);
+    if (tab->top > d->height - view + 20) tab->top = d->height - view + 20;
+    if (tab->top < 0) tab->top = 0;
+    hl = 0;
+    for (i = 0; i < d->count; i++) {
+        const Item *it = &d->items[i];
+        int sy = py + it->y - tab->top, sx = x + it->x;
+        if (it->type == I_GROUP) continue;
+        if (sy > bottom || sy + it->h < py) continue;
+        if (it->type == I_RECT) draw_border(it, sx, sy);
+        else if (it->type == I_TEXT) {
+            const char *s = d->text + it->text;
+            ui_text(sx, sy, s, it->color, it->font);
+            if (it->link) {
+                int over = ui_hover(sx, sy, it->w, it->h);
+                if ((it->flags & IF_UNDERLINE) || over) gfx_rect(sx, sy + it->h - 4, it->w, 1, it->color);
+                link_add(it->link, sx, sy, it->w, it->h);
+            } else if (it->flags & IF_UNDERLINE) gfx_rect(sx, sy + it->h - 4, it->w, 1, it->color);
+        } else if (it->type == I_IMAGE) {
+            Image *im = it->aux >= 0 ? &d->images[it->aux] : 0;
+            if (im && im->pixels) gfx_image_scaled(sx, sy, it->w, it->h, im->pixels, im->w, im->h);
+            else gfx_round(sx, sy, it->w, it->h, 6, 0xeceff1, 255);
+            if (it->link) { link_flush(); ui_hit(sx, sy, it->w, it->h, W_LINK + it->link); }
         }
-        if (l->bg) gfx_rect(x + (w - TEXT_W) / 2, ly - 2, TEXT_W, step + 2, l->bg & 0xffffff);
-        for (j = 0; l->text[j]; j++)
-            lw += ui_char_width(l->text[j], l->flags & L_TITLE ? F_TITLE : l->attr[j] & A_BOLD ? F_BOLD : F_BODY);
-        if (l->flags & L_CENTER) px = x + (w - lw) / 2;
-        for (j = 0; l->text[j];) {
-            int link = l->link[j], from = px, k = j, run = 0;
-            if (link) {                                     /* tutto il link insieme */
-                for (; l->text[k] && l->link[k] == link; k++)
-                    run += ui_char_width(l->text[k], l->flags & L_TITLE ? F_TITLE : l->attr[k] & A_BOLD ? F_BOLD : F_BODY);
-                if (ui_hover(px, ly, run, step)) gfx_rect(px, ly + step - 4, run, 1, 0x1a5fd0);
-            } else k = j + 1;
-            for (; j < k; j++) {
-                int font = l->flags & L_TITLE ? F_TITLE : l->attr[j] & A_BOLD ? F_BOLD : F_BODY;
-                u32 color = l->color[j] ? d->colors[l->color[j]] : link ? 0x1a5fd0 : d->text_color;
-                px += ui_char(px, ly, l->text[j], readable(color, l->bg ? l->bg & 0xffffff : d->page_bg, link), font);
-            }
-            if (link) ui_hit(from, ly, px - from, step, W_LINK + link);
-        }
-        ly += l->text[0] ? step : 12;
     }
-    if (d->count > visible) {                               /* barra di scorrimento */
-        int track = bottom - py - 16, size = track * visible / (d->count + 1);
+    link_flush();
+    if (d->height > view) {                                 /* barra di scorrimento */
+        int track = view - 16, size = track * view / d->height;
         if (size < 30) size = 30;
-        gfx_round(x + w - 12, py + 8 + (track - size) * tab->top / (d->count - visible + 2), 6, size, 3, 0xc4c9d0, 255);
+        gfx_round(x + w - 10, py + 8 + (track - size) * tab->top / (d->height - view + 20 > 0 ? d->height - view + 20 : 1), 6, size, 3, 0x9aa1ab, 200);
     }
 }
 

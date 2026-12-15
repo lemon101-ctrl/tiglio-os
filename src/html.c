@@ -1,20 +1,16 @@
-/* HTML e un sottoinsieme di CSS -> righe con colori, sfondi, grassetto,
-   centratura e immagini. Selettori semplici (tag, .classe, #id); niente
-   colonne, flex o JavaScript. SPDX-License-Identifier: MIT */
-#include "page.h"
+/* HTML -> albero (DOM) con gli stili gia' calcolati. L'impaginazione e'
+   in layout.c. SPDX-License-Identifier: MIT */
+#include "dom.h"
 
-#define MAX_RULES 600
-#define DEPTH     96
-#define NONE      0xff000000u       /* colore non indicato */
+#define DEPTH 70
 
-typedef struct { u32 color, bg; signed char bold, center, hidden, big; } Style;
-typedef struct { char sel[28]; Style style; } Rule;
-typedef struct { char tag[12]; Style style; } Open;
+Doc *D;
+Node *N;
+char *P;
+int nnodes, plen;
+int view_w = 1040, view_h = 600;
 
-static Rule rules[MAX_RULES];
-static int rule_count;
-
-static char lower(char c) { return c >= 'A' && c <= 'Z' ? (char)(c + 32) : c; }
+#define starts url_starts
 
 int url_starts(const char *s, const char *prefix)
 {
@@ -22,8 +18,6 @@ int url_starts(const char *s, const char *prefix)
         if (lower(*s++) != *prefix++) return 0;
     return 1;
 }
-
-#define starts url_starts
 
 static void append(char *dst, const char *src, int max)
 {
@@ -48,9 +42,7 @@ void url_absolute(char *to, const char *base, const char *href)
         int end = 0;
         while (base[end] && base[end] != '?') end++;
         if (href[0] == '?') cut = end;
-        else {
-            for (cut = end; cut > host_end && base[cut - 1] != '/'; cut--) ;
-        }
+        else for (cut = end; cut > host_end && base[cut - 1] != '/'; cut--) ;
     }
     for (i = 0; i < cut && i < URL_MAX - 2; i++) to[i] = base[i];
     to[i] = 0;
@@ -58,158 +50,7 @@ void url_absolute(char *to, const char *base, const char *href)
     append(to, href, URL_MAX);
 }
 
-/* ---------- CSS ---------- */
-
-static const Style EMPTY = {NONE, NONE, -1, -1, -1, -1};
-
-static int hex(char c)
-{
-    c = lower(c);
-    return c >= '0' && c <= '9' ? c - '0' : c >= 'a' && c <= 'f' ? c - 'a' + 10 : -1;
-}
-
-static u32 css_color(const char *s, const char *end)
-{
-    static const struct { const char *name; u32 value; } named[] = {
-        {"white", 0xffffff}, {"black", 0x000000}, {"red", 0xd32f2f}, {"green", 0x2e7d32}, {"blue", 0x1565c0},
-        {"gray", 0x808080}, {"grey", 0x808080}, {"silver", 0xc0c0c0}, {"yellow", 0xfdd835}, {"orange", 0xfb8c00},
-        {"purple", 0x6a1b9a}, {"navy", 0x0d1b5e}, {"teal", 0x00796b}, {"maroon", 0x7f1d1d}
-    };
-    int i, n;
-    for (; s < end; s++) {
-        if (*s == '#') {
-            u32 v = 0;
-            for (n = 0; s + 1 + n < end && hex(s[1 + n]) >= 0 && n < 8; n++) v = v * 16 + hex(s[1 + n]);
-            if (n == 3) return ((v >> 8) * 17 << 16) | (((v >> 4) & 15) * 17 << 8) | ((v & 15) * 17);
-            if (n == 6) return v;
-            if (n == 8) return v >> 8;
-            return NONE;
-        }
-        if (starts(s, "rgb")) {
-            u32 v[3] = {0, 0, 0};
-            while (s < end && *s != '(') s++;
-            for (n = 0; n < 3; n++) {
-                while (s < end && (*s < '0' || *s > '9')) s++;
-                while (s < end && *s >= '0' && *s <= '9') v[n] = v[n] * 10 + *s++ - '0';
-                while (s < end && (*s == '.' || (*s >= '0' && *s <= '9'))) s++;
-                if (v[n] > 255) v[n] = 255;
-            }
-            return (v[0] << 16) | (v[1] << 8) | v[2];
-        }
-    }
-    return NONE;
-}
-
-static void named_color(const char *s, const char *end, u32 *out)
-{
-    static const struct { const char *name; u32 value; } named[] = {
-        {"white", 0xffffff}, {"black", 0x000000}, {"red", 0xd32f2f}, {"green", 0x2e7d32}, {"blue", 0x1565c0},
-        {"gray", 0x808080}, {"grey", 0x808080}, {"silver", 0xc0c0c0}, {"yellow", 0xfdd835}, {"orange", 0xfb8c00},
-        {"purple", 0x6a1b9a}, {"navy", 0x0d1b5e}, {"teal", 0x00796b}, {"maroon", 0x7f1d1d}
-    };
-    u32 c = css_color(s, end);
-    int i;
-    while (s < end && *s == ' ') s++;
-    for (i = 0; c == NONE && i < 14; i++) {
-        int n = str_len(named[i].name);
-        if (starts(s, named[i].name) && (s + n >= end || s[n] == ' ' || s[n] == ';' || s[n] == '!' || s[n] == '"'))
-            c = named[i].value;
-    }
-    if (c != NONE) *out = c;
-}
-
-/* "proprieta: valore; ..." */
-static void declarations(const char *s, const char *end, Style *st)
-{
-    while (s < end) {
-        const char *name, *colon, *stop;
-        while (s < end && (*s == ' ' || *s == ';' || *s == '\n' || *s == '\r' || *s == '\t')) s++;
-        name = s;
-        while (s < end && *s != ':' && *s != ';') s++;
-        if (s >= end || *s != ':') continue;
-        colon = ++s;
-        while (s < end && *s != ';') s++;
-        stop = s;
-        while (colon < stop && *colon == ' ') colon++;
-        if (starts(name, "color:")) named_color(colon, stop, &st->color);
-        else if (starts(name, "background:") || starts(name, "background-color:")) named_color(colon, stop, &st->bg);
-        else if (starts(name, "display:")) st->hidden = (signed char)starts(colon, "none");
-        else if (starts(name, "visibility:")) { if (starts(colon, "hidden")) st->hidden = 1; }
-        else if (starts(name, "text-align:")) st->center = (signed char)starts(colon, "center");
-        else if (starts(name, "font-weight:"))
-            st->bold = (signed char)(starts(colon, "bold") || (colon[0] >= '6' && colon[0] <= '9' && colon[1] == '0'));
-        else if (starts(name, "font-size:")) {
-            int v = 0;
-            const char *p = colon;
-            while (p < stop && *p >= '0' && *p <= '9') v = v * 10 + *p++ - '0';
-            if (starts(p, "px")) st->big = (signed char)(v >= 20);
-        }
-    }
-}
-
-void css_reset(void) { rule_count = 0; }
-
-static void add_rule(const char *sel, const char *sel_end, const Style *st)
-{
-    int i, n = 0;
-    char name[28];
-    while (sel < sel_end && (*sel == ' ' || *sel == '\n' || *sel == '\r' || *sel == '\t')) sel++;
-    while (sel_end > sel && (sel_end[-1] == ' ' || sel_end[-1] == '\n' || sel_end[-1] == '\r' || sel_end[-1] == '\t')) sel_end--;
-    for (; sel < sel_end; sel++) {
-        char c = lower(*sel);
-        if (c == ' ' || c == '>' || c == ':' || c == '[' || c == '+' || c == '~' || c == '*') return;
-        if ((c == '.' || c == '#') && n) return;                /* solo selettori semplici */
-        if (n >= 27) return;
-        name[n++] = c;
-    }
-    name[n] = 0;
-    if (!n || name[0] == '@') return;
-    for (i = 0; i < rule_count && !str_eq(rules[i].sel, name); i++) ;
-    if (i == MAX_RULES) return;
-    if (i == rule_count) {
-        str_copy(rules[i].sel, name, 28);
-        rules[i].style = EMPTY;
-        rule_count++;
-    }
-    if (st->color != NONE) rules[i].style.color = st->color;
-    if (st->bg != NONE) rules[i].style.bg = st->bg;
-    if (st->bold >= 0) rules[i].style.bold = st->bold;
-    if (st->center >= 0) rules[i].style.center = st->center;
-    if (st->hidden >= 0) rules[i].style.hidden = st->hidden;
-    if (st->big >= 0) rules[i].style.big = st->big;
-}
-
-void css_add(const char *p, int len)
-{
-    const char *end = p + len;
-    while (p < end) {
-        const char *sel = p, *body, *comma;
-        Style st = EMPTY;
-        int depth = 1;
-        while (p < end && *p != '{' && *p != ';' && *p != '<') p++;
-        if (p >= end || *p == '<') break;
-        if (*p == ';') { p++; continue; }
-        body = ++p;
-        while (p < end && depth) {
-            if (*p == '{') depth++;
-            else if (*p == '}') depth--;
-            p++;
-        }
-        for (comma = sel; comma < body - 1 && *comma != '@'; comma++) ;
-        if (comma < body - 1) continue;                         /* @media e simili: si saltano */
-        while (sel + 1 < body && sel[0] == '/' && sel[1] == '*') {  /* commenti in testa */
-            for (sel += 2; sel + 1 < body && !(sel[0] == '*' && sel[1] == '/'); sel++) ;
-            sel += 2;
-            while (sel < body && (*sel == ' ' || *sel == '\n' || *sel == '\r')) sel++;
-        }
-        declarations(body, p - 1, &st);
-        for (comma = sel; comma < body - 1; comma++)
-            if (*comma == ',') { add_rule(sel, comma, &st); sel = comma + 1; }
-        add_rule(sel, body - 1, &st);
-    }
-}
-
-/* ---------- attributi ---------- */
+/* ---------- lettura dei tag ---------- */
 
 /* Copia il valore dell'attributo "name" del tag [tag, end). */
 static int attribute(const char *tag, const char *end, const char *name, char *out, int max)
@@ -217,19 +58,19 @@ static int attribute(const char *tag, const char *end, const char *name, char *o
     int n = str_len(name), i = 0;
     const char *p = tag;
     out[0] = 0;
-    while (p < end && *p != ' ' && *p != '\n') p++;
+    while (p < end && *p != ' ' && *p != '\n' && *p != '\t') p++;
     while (p < end) {
         const char *key;
         char quote = 0;
         int match;
         while (p < end && (*p == ' ' || *p == '\n' || *p == '\r' || *p == '\t' || *p == '/')) p++;
         key = p;
-        while (p < end && *p != '=' && *p != ' ' && *p != '\n') p++;
+        while (p < end && *p != '=' && *p != ' ' && *p != '\n' && *p != '\t') p++;
         match = p - key == n && starts(key, name);
         if (p >= end || *p != '=') continue;
         p++;
         if (*p == '"' || *p == '\'') quote = *p++;
-        while (p < end && (quote ? *p != quote : *p != ' ' && *p != '\n')) {
+        while (p < end && (quote ? *p != quote : *p != ' ' && *p != '\n' && *p != '\t')) {
             if (match && i < max - 1) {
                 if (starts(p, "&amp;")) { out[i++] = '&'; p += 5; continue; }
                 out[i++] = *p;
@@ -264,25 +105,13 @@ static int tag_is(const char *tag, const char *name)
     return c == ' ' || c == '>' || c == '/' || c == '\n' || c == '\r' || c == '\t' || c == 0;
 }
 
-static int in_list(const char *word, const char *list)     /* " a b c " */
-{
-    int n = str_len(word);
-    for (; *list; list++)
-        if (*list == ' ') {
-            int i = 0;
-            while (i < n && list[1 + i] == word[i]) i++;
-            if (i == n && list[1 + n] == ' ') return 1;
-        }
-    return 0;
-}
-
 int html_stylesheets(const char *p, const char *base, char urls[][URL_MAX], int max)
 {
     int n = 0;
     for (; *p && n < max; p++)
         if (*p == '<' && tag_is(p + 1, "link")) {
             const char *end = tag_end(p + 1);
-            char rel[32], href[URL_MAX], media[32];
+            char rel[32], href[URL_MAX], media[48];
             attribute(p + 1, end, "rel", rel, sizeof(rel));
             attribute(p + 1, end, "media", media, sizeof(media));
             if (starts(rel, "stylesheet") && !starts(media, "print") && attribute(p + 1, end, "href", href, URL_MAX) && href[0])
@@ -291,106 +120,12 @@ int html_stylesheets(const char *p, const char *base, char urls[][URL_MAX], int 
     return n;
 }
 
-/* ---------- impaginazione ---------- */
+/* ---------- testo ---------- */
 
-static Doc *doc;
-static Open open[DEPTH];
-static int depth, column, width, link_now;
-
-static Line *now(void) { return &doc->line[doc->count]; }
-
-static int font_of(const Line *l, int i) { return l->flags & L_TITLE ? F_TITLE : l->attr[i] & A_BOLD ? F_BOLD : F_BODY; }
-
-void doc_clear(Doc *d)
+static int hexd(char c)
 {
-    int i;
-    for (i = 0; i < d->image_count; i++) kfree(d->images[i].pixels);
-    memset(d, 0, sizeof(*d));
-    d->page_bg = 0xffffff;
-    d->text_color = 0x2d333b;
-}
-
-static Style computed(void)
-{
-    Style s = EMPTY;
-    int i;
-    for (i = 0; i < depth; i++) {
-        const Style *t = &open[i].style;
-        if (t->color != NONE) s.color = t->color;
-        if (t->bg != NONE) s.bg = t->bg;
-        if (t->bold >= 0) s.bold = t->bold;
-        if (t->center >= 0) s.center = t->center;
-        if (t->big >= 0) s.big = t->big;
-        if (t->hidden == 1) s.hidden = 1;
-    }
-    return s;
-}
-
-static void new_line(void)
-{
-    if (doc->count < MAX_LINES - 1) doc->count++;
-    column = width = 0;
-    memset(now(), 0, sizeof(Line));
-}
-
-static void break_line(void) { if (column || now()->flags & L_IMAGE) new_line(); }
-
-static void wrap(void)
-{
-    Line *from = now();
-    int at = column - 1, n, i;
-    u8 flags = from->flags;
-    u32 bg = from->bg;
-    while (at > 0 && from->text[at] != ' ') at--;
-    n = at > 0 ? column - at - 1 : 0;
-    new_line();
-    now()->flags = flags;
-    now()->bg = bg;
-    if (!n || now() == from) return;
-    for (i = 0; i < n; i++) {
-        now()->text[i] = from->text[at + 1 + i];
-        now()->link[i] = from->link[at + 1 + i];
-        now()->color[i] = from->color[at + 1 + i];
-        now()->attr[i] = from->attr[at + 1 + i];
-        width += ui_char_width(now()->text[i], font_of(now(), i));
-    }
-    column = n;
-    from->text[at] = 0;
-}
-
-static int color_index(u32 c)
-{
-    int i;
-    if (c == NONE) return 0;
-    for (i = 1; i <= doc->color_count; i++)
-        if (doc->colors[i] == c) return i;
-    if (doc->color_count == 255) return 0;
-    doc->colors[++doc->color_count] = c;
-    return doc->color_count;
-}
-
-static void put(char c)
-{
-    Style s = computed();
-    Line *l;
-    int font;
-    if (s.hidden == 1) return;
-    if (c == ' ' && (!column || now()->text[column - 1] == ' ')) return;
-    if (now()->flags & L_IMAGE) new_line();
-    font = s.big == 1 ? F_TITLE : s.bold == 1 ? F_BOLD : F_BODY;
-    if (column == LINE_MAX || width + ui_char_width(c, font) > TEXT_W - 24) wrap();
-    if (c == ' ' && !column) return;
-    l = now();
-    if (!column) {
-        l->flags = (u8)((s.big == 1 ? L_TITLE : 0) | (s.center == 1 ? L_CENTER : 0));
-        l->bg = s.bg == NONE || s.bg == doc->page_bg ? 0 : s.bg | 0x01000000;
-    }
-    l->link[column] = (u8)link_now;
-    l->color[column] = (u8)color_index(s.color);
-    l->attr[column] = s.bold == 1 ? A_BOLD : 0;
-    width += ui_char_width(c, font_of(l, column));
-    l->text[column++] = c;
-    l->text[column] = 0;
+    c = lower(c);
+    return c >= '0' && c <= '9' ? c - '0' : c >= 'a' && c <= 'f' ? c - 'a' + 10 : -1;
 }
 
 /* Legge un'entita' o un carattere UTF-8 e ritorna un carattere Latin-1. */
@@ -401,18 +136,19 @@ static char decode(const char **p)
         {"&amp;", '&'}, {"&lt;", '<'}, {"&gt;", '>'}, {"&quot;", '"'}, {"&nbsp;", ' '}, {"&apos;", '\''},
         {"&agrave;", '\340'}, {"&egrave;", '\350'}, {"&eacute;", '\351'}, {"&igrave;", '\354'}, {"&ograve;", '\362'},
         {"&ugrave;", '\371'}, {"&copy;", '\251'}, {"&middot;", '\267'}, {"&bull;", '\267'}, {"&mdash;", '-'},
-        {"&ndash;", '-'}, {"&rsquo;", '\''}, {"&lsquo;", '\''}, {"&rdquo;", '"'}, {"&ldquo;", '"'}, {"&raquo;", '\273'}
+        {"&ndash;", '-'}, {"&rsquo;", '\''}, {"&lsquo;", '\''}, {"&rdquo;", '"'}, {"&ldquo;", '"'}, {"&raquo;", '\273'},
+        {"&laquo;", '\253'}, {"&reg;", '\256'}, {"&hellip;", '.'}, {"&euro;", 'E'}
     };
     int i;
     if (*s == '&') {
-        for (i = 0; i < 22; i++)
+        for (i = 0; i < 26; i++)
             if (starts(*p, entity[i].name)) { *p += str_len(entity[i].name); return entity[i].value; }
         if (s[1] == '#') {
             int base = s[2] == 'x' || s[2] == 'X' ? 16 : 10, j = base == 16 ? 3 : 2, n = 0;
-            while (j < 10 && hex((char)s[j]) >= 0 && hex((char)s[j]) < base) n = n * base + hex((char)s[j++]);
+            while (j < 10 && hexd((char)s[j]) >= 0 && hexd((char)s[j]) < base) n = n * base + hexd((char)s[j++]);
             if (s[j] == ';') {
                 *p += j + 1;
-                return (n >= 32 && n < 127) || (n >= 160 && n < 256) ? (char)n : n == 8217 || n == 8216 ? '\'' : n == 8212 || n == 8211 ? '-' : ' ';
+                return (n >= 32 && n < 127) || (n >= 160 && n < 256) ? (char)n : n == 8217 || n == 8216 ? '\'' : n == 8212 || n == 8211 ? '-' : n == 8226 ? '\267' : ' ';
             }
         }
     }
@@ -422,202 +158,431 @@ static char decode(const char **p)
         (*p)++;
         return (char)(*s == 0xC2 ? s[1] : s[1] + 0x40);
     }
-    if (*s == 0xE2 && s[1] == 0x80 && s[2]) {       /* virgolette e trattini */
+    if (*s == 0xE2 && s[1] == 0x80 && s[2]) {
         unsigned char c = s[2];
         *p += 2;
-        return c == 0x98 || c == 0x99 ? '\'' : c == 0x9C || c == 0x9D ? '"' : '-';
+        return c == 0x98 || c == 0x99 ? '\'' : c == 0x9C || c == 0x9D ? '"' : c == 0xA2 ? '\267' : '-';
     }
     while ((**p & 0xC0) == 0x80) (*p)++;
     return ' ';
 }
 
-static void tag_style(const char *tag, const char *end, const char *name, Style *st)
-{
-    char value[200], word[30];
-    const char *v;
-    int i, n;
+/* ---------- costruzione dell'albero ---------- */
 
-    if (in_list(name, " b strong th ")) st->bold = 1;
-    if (in_list(name, " h1 h2 h3 ")) st->big = 1;
-    if (in_list(name, " h4 h5 h6 ")) st->bold = 1;
-    if (str_eq(name, "center")) st->center = 1;
-    for (i = 0; i < rule_count; i++)                        /* tag */
-        if (str_eq(rules[i].sel, name)) goto apply;
-    goto classes;
-apply:
-    declarations("", "", st);
-    if (rules[i].style.color != NONE) st->color = rules[i].style.color;
-    if (rules[i].style.bg != NONE) st->bg = rules[i].style.bg;
-    if (rules[i].style.bold >= 0) st->bold = rules[i].style.bold;
-    if (rules[i].style.center >= 0) st->center = rules[i].style.center;
-    if (rules[i].style.hidden >= 0) st->hidden = rules[i].style.hidden;
-    if (rules[i].style.big >= 0) st->big = rules[i].style.big;
-classes:
-    if (attribute(tag, end, "class", value, sizeof(value)) | attribute(tag, end, "id", word + 1, sizeof(word) - 1)) {
-        v = value;
-        for (;;) {
-            while (*v == ' ') v++;
-            if (*v) {
-                word[0] = '.';
-                for (n = 1; *v && *v != ' '; v++) if (n < 27) word[n++] = lower(*v);
-                word[n] = 0;
-            } else {
-                if (!attribute(tag, end, "id", word + 1, sizeof(word) - 2)) break;
-                word[0] = '#';
-                for (n = 1; word[n]; n++) word[n] = lower(word[n]);
-            }
-            for (i = 0; i < rule_count; i++)
-                if (str_eq(rules[i].sel, word)) {
-                    const Style *r = &rules[i].style;
-                    if (r->color != NONE) st->color = r->color;
-                    if (r->bg != NONE) st->bg = r->bg;
-                    if (r->bold >= 0) st->bold = r->bold;
-                    if (r->center >= 0) st->center = r->center;
-                    if (r->hidden >= 0) st->hidden = r->hidden;
-                    if (r->big >= 0) st->big = r->big;
-                }
-            if (word[0] == '#') break;
-        }
-    }
-    if (str_eq(name, "nav")) st->hidden = 1;                /* menu: senza script resterebbero aperti */
-    if (attribute(tag, end, "class", value, sizeof(value))) {
-        static const char *const unseen[] = {"dropdown", "sr-only", "screen-reader", "visually-hidden", "jump-link", "skip-link"};
-        for (i = 0; i < 6; i++)
-            for (v = value; *v; v++)
-                if (starts(v, unseen[i])) st->hidden = 1;
-    }
-    if (attribute(tag, end, "style", value, sizeof(value))) declarations(value, value + str_len(value), st);
-    if (attribute(tag, end, "bgcolor", value, sizeof(value))) named_color(value, value + str_len(value), &st->bg);
-    if (str_eq(name, "font") && attribute(tag, end, "color", value, sizeof(value))) named_color(value, value + str_len(value), &st->color);
-    if (attribute(tag, end, "align", value, sizeof(value)) && starts(value, "center")) st->center = 1;
-    if (attribute(tag, end, "hidden", value, sizeof(value))) st->hidden = 1;
+static int stk[DEPTH], sp;
+static char hint[220];
+
+static int pool_str(const char *s, int n)
+{
+    int at = plen;
+    if (plen + n + 1 >= POOL_MAX) return 0;
+    memcpy(P + plen, s, n);
+    plen += n;
+    P[plen++] = 0;
+    return at;
 }
 
-static void picture(const char *tag, const char *end, const char *base)
+static int new_node(int parent, int kind)
 {
-    char src[URL_MAX], number[12];
-    const char *p;
-    Image *im;
-    int w = 0, h = 0, i;
-
-    if (computed().hidden == 1 || doc->image_count == MAX_IMAGES) return;
-    if (!attribute(tag, end, "data-src", src, URL_MAX)) attribute(tag, end, "src", src, URL_MAX);
-    if (!src[0] || starts(src, "data:")) return;
-    for (i = 0; src[i] && src[i] != '?'; i++)
-        if (starts(src + i, ".svg") && (!src[i + 4] || src[i + 4] == '?')) return;
-    attribute(tag, end, "width", number, sizeof(number));
-    for (p = number; *p >= '0' && *p <= '9'; p++) w = w * 10 + *p - '0';
-    if (*p == '%') w = 0;
-    attribute(tag, end, "height", number, sizeof(number));
-    for (p = number; *p >= '0' && *p <= '9'; p++) h = h * 10 + *p - '0';
-    if ((w && w < 24) || (h && h < 24)) return;             /* puntini e contatori */
-    break_line();
-    im = &doc->images[doc->image_count];
-    url_absolute(im->url, base, src);
-    im->want_w = w > 4000 ? 0 : w;
-    im->link = link_now;
-    now()->flags = L_IMAGE | (computed().center == 1 ? L_CENTER : 0);
-    now()->image = (u8)doc->image_count++;
-    new_line();
+    int n;
+    if (nnodes >= MAX_NODES) return 0;
+    n = nnodes++;
+    memset(&N[n], 0, sizeof(Node));
+    N[n].kind = (u8)kind;
+    N[n].parent = parent;
+    N[n].img = -1;
+    if (parent) {
+        if (N[parent].last) N[N[parent].last].next = n; else N[parent].first = n;
+        N[parent].last = n;
+    }
+    return n;
 }
 
-void html_render(Doc *d, const char *html, const char *base)
+static int ws_only(const char *s, int n)
 {
-    const char *p;
-    int skip = 0, in_title = 0;
-    char skip_tag[12];
-
-    doc = d;
-    depth = column = width = link_now = 0;
-
-    /* prima i <style> della pagina, cosi' valgono per tutto il documento */
-    for (p = html; *p; p++)
-        if (*p == '<' && tag_is(p + 1, "style")) {
-            const char *body = tag_end(p + 1), *stop;
-            if (*body) body++;
-            for (stop = body; *stop && !starts(stop, "</style"); stop++) ;
-            css_add(body, (int)(stop - body));
-            p = stop;
-            if (!*p) break;
-        }
-    {                                                       /* sfondo e testo della pagina */
-        int i;
-        for (i = 0; i < rule_count; i++)
-            if (str_eq(rules[i].sel, "body") || str_eq(rules[i].sel, "html")) {
-                if (rules[i].style.bg != NONE) d->page_bg = rules[i].style.bg;
-                if (rules[i].style.color != NONE) d->text_color = rules[i].style.color;
-            }
+    while (n--) {
+        if (*s != ' ' && *s != '\n' && *s != '\t' && *s != '\r') return 0;
+        s++;
     }
+    return 1;
+}
 
-    for (p = html; *p;) {
+static void add_text(int parent, const char *s, int n)
+{
+    int t, d;
+    if (!n || !parent) return;
+    d = N[parent].st.display;
+    if (!N[parent].st.pre && ws_only(s, n) && (d == D_FLEX || d == D_GRID || d == D_TABLE || d == D_ROW || d == D_IFLEX)) return;
+    t = new_node(parent, K_TEXT);
+    if (!t) return;
+    N[t].text = pool_str(s, n);
+    N[t].tlen = n;
+}
+
+static const struct { const char *name; int id; } tags[] = {
+    {"a", T_A}, {"img", T_IMG}, {"br", T_BR}, {"ul", T_UL}, {"ol", T_OL}, {"li", T_LI}, {"table", T_TABLE},
+    {"input", T_INPUT}, {"textarea", T_TEXTAREA}, {"select", T_SELECT}, {"button", T_BUTTON}, {"html", T_HTML},
+    {"body", T_BODY}, {"td", T_TD}, {"th", T_TH}, {"tr", T_TR}, {"center", T_CENTER}
+};
+
+static int tag_id(const char *s, int n)
+{
+    int i;
+    for (i = 0; i < (int)(sizeof(tags) / sizeof(tags[0])); i++)
+        if (ieq(s, n, tags[i].name)) return tags[i].id;
+    return T_OTHER;
+}
+
+static int is_void(const char *s, int n)
+{
+    static const char *const v[] = {"br", "hr", "img", "input", "meta", "link", "wbr", "area", "base", "col", "embed", "source", "track", "param"};
+    int i;
+    for (i = 0; i < 14; i++)
+        if (ieq(s, n, v[i])) return 1;
+    return 0;
+}
+
+static int in_names(const char *s, int n, const char *list)      /* " a b c " */
+{
+    int i;
+    for (i = 0; list[i]; i++)
+        if (list[i] == ' ') {
+            int k = 0;
+            while (k < n && lower(list[i + 1 + k]) == lower(s[k])) k++;
+            if (k == n && list[i + 1 + n] == ' ') return 1;
+        }
+    return 0;
+}
+
+static int top_is(const char *name)
+{
+    return sp > 1 && N[stk[sp - 1]].tagh == hash_name(name, str_len(name), 1);
+}
+
+/* Chiude gli elementi aperti fino al piu' vicino "name" (compreso), senza passare per "stop". */
+static void close_to(const char *name, const char *stop)
+{
+    u32 h = hash_name(name, str_len(name), 1), s1 = stop ? hash_name(stop, str_len(stop), 1) : 0;
+    int i;
+    for (i = sp - 1; i > 1; i--) {
+        if (N[stk[i]].tagh == h) { sp = i; return; }
+        if (s1 && N[stk[i]].tagh == s1) return;
+    }
+}
+
+static int register_image(const char *url)
+{
+    int i;
+    for (i = 0; i < D->image_count; i++)
+        if (str_eq(D->images[i].url, url)) return i;
+    if (D->image_count >= MAX_IMAGES) return -1;
+    str_copy(D->images[D->image_count].url, url, URL_MAX);
+    return D->image_count++;
+}
+
+static int number(const char *s)
+{
+    int v = 0;
+    while (*s >= '0' && *s <= '9') v = v * 10 + *s++ - '0';
+    return v > 5000 ? 5000 : v;
+}
+
+static void open_element(const char *tag, const char *end, const char *base, int closing_slash)
+{
+    char name[16], cls[200], id[48], style[420], value[URL_MAX];
+    int nl = 0, n, parent, tg, i;
+    const char *q;
+
+    while (nl < 15 && ((lower(tag[nl]) >= 'a' && lower(tag[nl]) <= 'z') || (tag[nl] >= '0' && tag[nl] <= '9') || tag[nl] == '-' || tag[nl] == ':'))
+        { name[nl] = lower(tag[nl]); nl++; }
+    name[nl] = 0;
+    if (!nl) return;
+    tg = tag_id(name, nl);
+
+    /* chiusure implicite */
+    if (in_names(name, nl, " address article aside blockquote div dl fieldset footer form h1 h2 h3 h4 h5 h6 header hr main nav ol p pre section table ul li dd dt ") && top_is("p")) sp--;
+    if (tg == T_LI) { close_to("li", "ul"); close_to("li", "ol"); }
+    else if (ieq(name, nl, "dt") || ieq(name, nl, "dd")) { close_to("dt", "dl"); close_to("dd", "dl"); }
+    else if (tg == T_TR) close_to("tr", "table");
+    else if (tg == T_TD || tg == T_TH) { close_to("td", "tr"); close_to("th", "tr"); }
+    else if (ieq(name, nl, "thead") || ieq(name, nl, "tbody") || ieq(name, nl, "tfoot")) { close_to("thead", "table"); close_to("tbody", "table"); close_to("tfoot", "table"); }
+
+    parent = stk[sp - 1];
+    n = new_node(parent, K_ELEM);
+    if (!n) return;
+    N[n].tag = (u8)tg;
+    N[n].tagh = hash_name(name, nl, 1);
+
+    attribute(tag, end, "class", cls, sizeof(cls));
+    for (q = cls; *q;) {
+        const char *b;
+        while (*q == ' ' || *q == '\n' || *q == '\t') q++;
+        b = q;
+        while (*q && *q != ' ' && *q != '\n' && *q != '\t') q++;
+        if (q > b && N[n].ncls < 8) N[n].cls[N[n].ncls++] = hash_name(b, (int)(q - b), 0);
+    }
+    attribute(tag, end, "id", id, sizeof(id));
+    if (id[0]) N[n].idh = hash_name(id, str_len(id), 0);
+    attribute(tag, end, "style", style, sizeof(style));
+
+    /* suggerimenti dagli attributi vecchio stile: valgono meno delle regole CSS */
+    hint[0] = 0;
+    if (attribute(tag, end, "bgcolor", value, 32)) { append(hint, "background-color:", sizeof(hint)); append(hint, value, sizeof(hint)); append(hint, ";", sizeof(hint)); }
+    if (ieq(name, nl, "font") && attribute(tag, end, "color", value, 32)) { append(hint, "color:", sizeof(hint)); append(hint, value, sizeof(hint)); append(hint, ";", sizeof(hint)); }
+    if (attribute(tag, end, "align", value, 16)) {
+        if (starts(value, "center")) append(hint, ieq(name, nl, "table") ? "margin-left:auto;margin-right:auto;" : "text-align:center;", sizeof(hint));
+        else if (starts(value, "right")) append(hint, ieq(name, nl, "table") ? "float:right;" : "text-align:right;", sizeof(hint));
+    }
+    if (tg != T_IMG) {
+        if (attribute(tag, end, "width", value, 16) && value[0]) {
+            append(hint, "width:", sizeof(hint));
+            append(hint, value, sizeof(hint));
+            if (value[str_len(value) - 1] != '%') append(hint, "px", sizeof(hint));
+            append(hint, ";", sizeof(hint));
+        }
+        if ((tg == T_TD || tg == T_TH || tg == T_TABLE) && attribute(tag, end, "height", value, 16) && value[0] && value[str_len(value) - 1] != '%') {
+            append(hint, "height:", sizeof(hint));
+            append(hint, value, sizeof(hint));
+            append(hint, "px;", sizeof(hint));
+        }
+    }
+    cascade(n, hint, str_len(hint), style, str_len(style));
+
+    /* contenuti che le pagine nascondono con menu a tendina o per i lettori di schermo */
+    for (q = cls; *q; q++)
+        if (starts(q, "dropdown-content") || starts(q, "sr-only") || starts(q, "screen-reader") ||
+            starts(q, "visually-hidden") || starts(q, "jump-link") || starts(q, "skip-link"))
+            N[n].st.display = D_NONE;
+    if (attribute(tag, end, "hidden", value, 8)) N[n].st.display = D_NONE;
+
+    if (tg == T_A && attribute(tag, end, "href", value, URL_MAX) && value[0] && value[0] != '#' &&
+        !starts(value, "javascript:") && !starts(value, "mailto:") && !starts(value, "tel:") && D->link_count < MAX_LINKS) {
+        url_absolute(D->links[D->link_count], base, value);
+        N[n].link = (u16)++D->link_count;
+    }
+    if (tg == T_IMG) {
+        if (!attribute(tag, end, "src", value, URL_MAX) || !value[0] || starts(value, "data:"))
+            if (!attribute(tag, end, "data-src", value, URL_MAX) && !attribute(tag, end, "data-original", value, URL_MAX)) value[0] = 0;
+        if (value[0] && !starts(value, "data:")) {
+            char full[URL_MAX];
+            url_absolute(full, base, value);
+            for (i = 0; full[i] && full[i] != '?'; i++)
+                if (starts(full + i, ".svg") && (!full[i + 4] || full[i + 4] == '?')) full[0] = 0;
+            if (full[0]) N[n].img = (short)register_image(full);
+        }
+        if (N[n].img < 0) N[n].st.display = D_NONE;
+        if (attribute(tag, end, "width", value, 12)) N[n].wattr = (short)number(value);
+        if (attribute(tag, end, "height", value, 12)) N[n].hattr = (short)number(value);
+        if ((N[n].wattr && N[n].wattr < 24) || (N[n].hattr && N[n].hattr < 24)) N[n].st.display = D_NONE;     /* puntini e contatori */
+    }
+    if ((tg == T_TD || tg == T_TH) && attribute(tag, end, "colspan", value, 8)) N[n].span = (short)number(value);
+    if (tg == T_INPUT) {
+        char type[16];
+        attribute(tag, end, "type", type, sizeof(type));
+        if (starts(type, "hidden")) N[n].st.display = D_NONE;
+        else if (starts(type, "checkbox") || starts(type, "radio")) {
+            N[n].st.width.k = 1; N[n].st.width.v = 14;
+            N[n].st.height.k = 1; N[n].st.height.v = 14;
+            N[n].st.padding[0] = N[n].st.padding[1] = N[n].st.padding[2] = N[n].st.padding[3] = 0;
+            N[n].st.radius = (short)(starts(type, "radio") ? 7 : 3);
+        } else {
+            int ph = 0, button = starts(type, "submit") || starts(type, "button") || starts(type, "reset");
+            const char *text = 0;
+            if (attribute(tag, end, "value", value, 100) && value[0]) text = value;
+            else if (starts(type, "submit")) { str_copy(value, "Submit", 8); text = value; }
+            else if (!button && !starts(type, "image") && attribute(tag, end, "placeholder", value, 100) && value[0]) { text = value; ph = 1; }
+            if (button) {
+                N[n].st.bg = 0xefefef;
+                N[n].st.align = AL_CENTER;
+                N[n].st.width.k = 0;
+                N[n].st.padding[1] = N[n].st.padding[3] = 10;
+                N[n].st.radius = 3;
+            }
+            if (ph) N[n].st.color = 0x757575;
+            if (text) add_text(n, text, str_len(text));
+        }
+    }
+    if (!is_void(name, nl) && !closing_slash && sp < DEPTH) stk[sp++] = n;
+}
+
+static void close_element(const char *tag)
+{
+    int i, nl = 0;
+    char name[16];
+    u32 h;
+    while (nl < 15 && ((lower(tag[nl]) >= 'a' && lower(tag[nl]) <= 'z') || (tag[nl] >= '0' && tag[nl] <= '9') || tag[nl] == '-' || tag[nl] == ':'))
+        { name[nl] = lower(tag[nl]); nl++; }
+    if (!nl) return;
+    h = hash_name(name, nl, 1);
+    for (i = sp - 1; i > 1; i--)
+        if (N[stk[i]].tagh == h) { sp = i; return; }
+}
+
+static void build_dom(const char *html, const char *base)
+{
+    const char *p = html;
+    int in_title = 0;
+
+    memset(&N[1], 0, sizeof(Node));
+    N[1].kind = K_ELEM;
+    N[1].img = -1;
+    N[1].tagh = hash_name("html", 4, 1);
+    N[1].tag = T_HTML;
+    cascade(1, "", 0, "", 0);
+    N[1].st.display = D_BLOCK;
+    stk[0] = 0;
+    stk[1] = 1;
+    sp = 2;
+
+    while (*p && nnodes < MAX_NODES - 8 && plen < POOL_MAX - 4000) {
         if (*p == '<') {
             const char *tag = p + 1, *end;
-            int closing = *tag == '/', i;
-            char name[12];
+            char name[16];
+            int closing = *tag == '/', nl = 0, selfc;
             if (starts(tag, "!--")) {
                 for (end = tag; *end && !(end[0] == '-' && end[1] == '-' && end[2] == '>'); end++) ;
                 p = *end ? end + 3 : end;
                 continue;
             }
+            if (*tag == '!' || *tag == '?') { end = tag_end(tag); p = *end ? end + 1 : end; continue; }
             end = tag_end(tag);
             if (closing) tag++;
-            for (i = 0; i < 11 && ((lower(tag[i]) >= 'a' && lower(tag[i]) <= 'z') || (i && tag[i] >= '0' && tag[i] <= '9')); i++)
-                name[i] = lower(tag[i]);
-            name[i] = 0;
+            while (nl < 15 && ((lower(tag[nl]) >= 'a' && lower(tag[nl]) <= 'z') || (tag[nl] >= '0' && tag[nl] <= '9') || tag[nl] == '-' || tag[nl] == ':'))
+                { name[nl] = lower(tag[nl]); nl++; }
+            name[nl] = 0;
+            selfc = end > tag && end[-1] == '/';
             p = *end ? end + 1 : end;
-            if (skip) {                                 /* si esce solo dalla chiusura dello stesso tag */
-                if (closing && str_eq(name, skip_tag)) skip = 0;
+            if (!nl) continue;
+            if (closing) {
+                if (ieq(name, nl, "title")) in_title = 0;
+                close_element(tag);
                 continue;
             }
-            if (in_list(name, " script style svg select noscript template iframe ")) {
-                if (!closing && end[-1] != '/') {
-                    skip = 1;
-                    str_copy(skip_tag, name, 12);
-                    if (str_eq(name, "script") || str_eq(name, "style")) {      /* contenuto grezzo, anche con "<" dentro */
-                        const char *q;
-                        for (q = p; *q && !(q[0] == '<' && q[1] == '/' && starts(q + 2, name)); q++) ;
-                        p = q;
-                    }
-                }
+            if (ieq(name, nl, "script") || ieq(name, nl, "style") || ieq(name, nl, "svg") || ieq(name, nl, "iframe")) {
+                const char *q;
+                if (selfc) continue;
+                for (q = p; *q && !(q[0] == '<' && q[1] == '/' && starts(q + 2, name)); q++) ;
+                p = q;
+                while (*p && *p != '>') p++;
+                if (*p) p++;
                 continue;
             }
-            if (!name[0]) continue;
-            if (str_eq(name, "title")) { in_title = !closing; continue; }
-            if (in_list(name, " br p div li tr h1 h2 h3 h4 h5 h6 ul ol hr table section article nav header footer form center blockquote pre dt dd main aside "))
-                break_line();
-            if (str_eq(name, "img")) { if (!closing) picture(tag, end, base); continue; }
-            if (str_eq(name, "br") || str_eq(name, "hr") || str_eq(name, "meta") || str_eq(name, "link") || str_eq(name, "input") || str_eq(name, "wbr")) continue;
-            if (!closing) {
-                Style st = EMPTY;
-                if (depth == DEPTH) continue;
-                tag_style(tag, end, name, &st);
-                str_copy(open[depth].tag, name, 12);
-                open[depth++].style = st;
-                if (str_eq(name, "li")) { put('\267'); put(' '); }
-                if (str_eq(name, "a") && d->link_count < MAX_LINKS) {
-                    char href[URL_MAX];
-                    if (attribute(tag, end, "href", href, URL_MAX) && href[0] && href[0] != '#' &&
-                        !starts(href, "javascript:") && !starts(href, "mailto:")) {
-                        url_absolute(d->links[d->link_count], base, href);
-                        link_now = ++d->link_count;
+            if (ieq(name, nl, "textarea")) {
+                const char *q;
+                int len, at;
+                open_element(tag, end, base, 0);
+                for (q = p; *q && !(q[0] == '<' && q[1] == '/' && starts(q + 2, "textarea")); q++) ;
+                len = (int)(q - p);
+                at = plen;
+                if (len < 600 && plen + len + 2 < POOL_MAX) {
+                    const char *s = p;
+                    int o = 0;
+                    while (s < q) P[at + o++] = decode(&s);
+                    P[at + o] = 0;
+                    plen += o + 1;
+                    if (o) {
+                        int t = new_node(stk[sp - 1], K_TEXT);
+                        if (t) { N[t].text = at; N[t].tlen = o; }
                     }
                 }
-            } else {
-                if (str_eq(name, "a")) link_now = 0;
-                if (str_eq(name, "td") || str_eq(name, "th")) { put(' '); put(' '); }
-                for (i = depth - 1; i >= 0; i--)
-                    if (str_eq(open[i].tag, name)) { depth = i; break; }
+                if (sp > 2) sp--;
+                p = q;
+                while (*p && *p != '>') p++;
+                if (*p) p++;
+                continue;
             }
+            if (ieq(name, nl, "title")) in_title = 1;
+            open_element(tag, end, base, selfc);
         } else {
-            char c = decode(&p);
-            if (skip) continue;
-            if (c == '\n' || c == '\r' || c == '\t') c = ' ';
+            int at = plen, o = 0;
+            if (plen + 2 >= POOL_MAX) break;
+            while (*p && *p != '<' && plen + o + 2 < POOL_MAX) P[at + o++] = decode(&p);
             if (in_title) {
-                int n = str_len(d->title);
-                if (n < 62 && (n || c != ' ')) { d->title[n] = c; d->title[n + 1] = 0; }
-                continue;
+                int k = str_len(D->title), j;
+                for (j = 0; j < o && k < 62; j++)
+                    if (P[at + j] != '\n' && P[at + j] != '\r' && (k || P[at + j] != ' ')) D->title[k++] = P[at + j];
+                D->title[k] = 0;
+            } else if (o) {
+                int before = nnodes;
+                P[at + o] = 0;
+                add_text(stk[sp - 1], P + at, o);
+                if (nnodes == before) plen = at;                /* scartato: si riprende lo spazio */
             }
-            put(c);
         }
     }
+}
+
+/* I fogli <style> della pagina, dopo quelli collegati. */
+static void inline_styles(const char *p)
+{
+    for (; *p; p++) {
+        if (p[0] == '<' && tag_is(p + 1, "style")) {
+            const char *end = tag_end(p + 1), *q;
+            char media[48];
+            attribute(p + 1, end, "media", media, sizeof(media));
+            if (!*end) return;
+            for (q = end + 1; *q && !(q[0] == '<' && q[1] == '/' && starts(q + 2, "style")); q++) ;
+            if (!starts(media, "print")) css_add(end + 1, (int)(q - end - 1));
+            p = q;
+            if (!*p) return;
+        }
+    }
+}
+
+void doc_clear(Doc *d)
+{
+    int i;
+    DomStore *s = (DomStore *)d->dom;
+    for (i = 0; i < d->image_count; i++) kfree(d->images[i].pixels);
+    kfree(d->items);
+    kfree(d->text);
+    if (s) { kfree(s->nodes); kfree(s->pool); kfree(s); }
+    memset(d, 0, sizeof(*d));
+    d->page_bg = 0xffffff;
+}
+
+void layout_root(Doc *d, int width);
+
+void doc_build(Doc *d, const char *html, const char *base, int width)
+{
+    DomStore *s = kmalloc(sizeof(DomStore));
+    int h, b;
+    if (!s) return;
+    s->nodes = kmalloc((u64)MAX_NODES * sizeof(Node));
+    s->pool = kmalloc(POOL_MAX);
+    if (!s->nodes || !s->pool) { kfree(s->nodes); kfree(s->pool); kfree(s); return; }
+    D = d;
+    N = s->nodes;
+    P = s->pool;
+    memset(&N[0], 0, sizeof(Node));
+    nnodes = 2;
+    plen = 1;
+    P[0] = 0;
+    view_w = width;
+    inline_styles(html);
+    build_dom(html, base);
+    s->nnodes = nnodes;
+    s->plen = plen;
+    d->dom = s;
+    d->page_bg = 0xffffff;
+    h = N[1].first;
+    while (h && N[h].tag != T_HTML) h = N[h].next;
+    b = 0;
+    if (h) for (b = N[h].first; b && N[b].tag != T_BODY; b = N[b].next) ;
+    if (h && N[h].st.bg != NOCOLOR) d->page_bg = N[h].st.bg;
+    else if (b && N[b].st.bg != NOCOLOR) d->page_bg = N[b].st.bg;
+    layout_root(d, width);
+}
+
+void doc_layout(Doc *d, int width)
+{
+    DomStore *s = (DomStore *)d->dom;
+    if (!s) return;
+    D = d;
+    N = s->nodes;
+    P = s->pool;
+    nnodes = s->nnodes;
+    plen = s->plen;
+    view_w = width;
+    layout_root(d, width);
 }
