@@ -231,7 +231,39 @@ int web_fetch(const char *url, FetchDone done)
     return 1;
 }
 
-int web_fetch_bytes(void) { return job == GET_FILE ? page_len : 0; }
+/* Dove finiscono le intestazioni della risposta, -1 se non sono ancora arrivate. */
+static int header_end(void)
+{
+    int i;
+    for (i = 0; i + 3 < page_len; i++)
+        if (page[i] == '\r' && page[i + 1] == '\n' && page[i + 2] == '\r' && page[i + 3] == '\n') return i + 4;
+    return -1;
+}
+
+/* Byte del contenuto ricevuti finora. */
+int web_fetch_bytes(void)
+{
+    int he = header_end();
+    return he < 0 ? 0 : page_len - he;
+}
+
+/* Percentuale vera (dai byte ricevuti e dalla lunghezza dichiarata dal sito),
+   -1 se non si sta scaricando, -2 se il sito non dichiara la lunghezza. */
+static int progress(void)
+{
+    int he = header_end(), i, total = 0;
+    if (state == IDLE) return -1;
+    if (he < 0) return state == TRANSFER ? 0 : -2;
+    for (i = 0; i + 15 < he; i++)
+        if ((i == 0 || page[i - 1] == '\n') && starts(page + i, "content-length:")) {
+            for (i += 15; page[i] == ' '; i++) ;
+            for (; page[i] >= '0' && page[i] <= '9'; i++) total = total * 10 + page[i] - '0';
+            break;
+        }
+    if (total <= 0) return -2;
+    i = (int)((long long)(page_len - he) * 100 / total);
+    return i > 100 ? 100 : i;
+}
 
 /* Quando non c'e' altro da fare, scarica la prossima immagine della scheda. */
 static void next_image(void)
@@ -556,11 +588,9 @@ void web_draw(int x, int y, int w, int h)
                tab->current[0] ? 0x374151 : 0x9ca3af, F_BODY, aw - 60);
     if (starts(tab->current, "http:") && !bar_len)
         ui_text(ax + aw - 100, y + 54, T("Non sicuro", "Not secure"), 0xc53030, F_SMALL);
-    if (loading) {                                      /* barra che scorre */
-        int seg = 220, pos = (int)((ticks * 9) % (u64)(w + seg)) - seg;
-        gfx_clip(x, y + 88, w, 3);
-        gfx_rect(x + pos, y + 88, seg, 3, 0x22b37d);
-        gfx_clip_off();
+    if (state != IDLE && job != GET_FILE) {             /* avanzamento vero: byte ricevuti / byte dichiarati */
+        int pct = progress();
+        if (pct >= 0) gfx_rect(x, y + 88, w * pct / 100, 3, 0x22b37d);
     }
 
     py = y + 90;
@@ -569,6 +599,14 @@ void web_draw(int x, int y, int w, int h)
     else draw_document(x, py, w, y + h - 8);
     gfx_clip_off();
     message = state != IDLE && job != GET_IMAGE && job != GET_FILE ? net_status : tab->status;
+    if (message == net_status && state == TRANSFER) {     /* "Scarico... 123 KB" */
+        static char shown[64];
+        str_copy(shown, net_status, 40);
+        append(shown, " ", 64);
+        str_num(shown + str_len(shown), web_fetch_bytes() / 1024, 1);
+        append(shown, " KB", 64);
+        message = shown;
+    }
     if (message && *message) {                          /* messaggio in basso */
         int tw = ui_width(message, F_SMALL) + 28;
         gfx_round(x + 14, y + h - 40, tw, 28, 14, 0x1b1f24, 230);

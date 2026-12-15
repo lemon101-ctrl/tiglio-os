@@ -240,6 +240,7 @@ u64 task_syscall(u64 sp)
         if (owned(ptr, APP_W * APP_H * 4)) app_present((const u32 *)ptr);
         return sp;
     }
+    if (r[R_RAX] == 107) { r[R_RAX] = (u64)app_theme(); return sp; }
     if (r[R_RAX] == 106) { r[R_RAX] = (u64)lang_it; return sp; }
     if (r[R_RAX] == 101) { r[R_RAX] = (u64)app_event(); return sp; }
     if (r[R_RAX] == 102) { r[R_RAX] = (u64)app_mouse(); return sp; }
