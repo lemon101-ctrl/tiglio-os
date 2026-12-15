@@ -7,6 +7,8 @@ typedef struct { int v, k; } Len;       /* k: 0 auto, 1 px, 2 percento (v in cen
 enum { D_INLINE, D_BLOCK, D_NONE, D_FLEX, D_GRID, D_LI, D_TABLE, D_ROW, D_CELL, D_IBLOCK, D_IFLEX, D_IGRID };
 enum { AL_LEFT, AL_CENTER, AL_RIGHT };
 
+#define UNSETCOLOR 0xfe000000u
+
 typedef struct {
     u32 color, bg, bcolor;
     Len width, minw, maxw, height, minh, basis, gcol[8];
@@ -15,7 +17,7 @@ typedef struct {
     short margin[4], padding[4];        /* alto, destra, basso, sinistra */
     u8 border[4];
     u8 display, gone, flt, clear, align, bold, italic, underline, upper, pre, nowrap, nolist, mono;
-    u8 mauto_l, mauto_r, bsize, dir, wrap, justify, items, ncols, grow, shrink, vis;
+    u8 maskd, mauto_l, mauto_r, bsize, dir, wrap, justify, items, ncols, grow, shrink, vis;
 } Style;
 
 enum { K_ELEM, K_TEXT };

@@ -492,6 +492,8 @@ static void declare(Style *s, const char *nm, int nl, const char *v, int vl, int
         else if (ieq(v, vl, "table")) s->display = D_TABLE;
         else if (ieq(v, vl, "table-row")) s->display = D_ROW;
         else if (ieq(v, vl, "table-cell")) s->display = D_CELL;
+    } else if (IS("mask-image") || IS("-webkit-mask-image") || IS("mask") || IS("-webkit-mask")) {
+        if (!ieq(v, vl, "none")) s->maskd = 1;
     } else if (IS("position")) s->gone = (u8)(ieq(v, vl, "absolute") || ieq(v, vl, "fixed"));
     else if (IS("visibility")) s->vis = (u8)(ieq(v, vl, "hidden") || ieq(v, vl, "collapse"));
     else if (IS("opacity")) { const char *p = v; int o; if (parse_num(&p, v + vl, &o) && o < 5) s->gone = 1; }
@@ -879,7 +881,7 @@ static void style_init(Style *s, const Style *p)
 {
     memset(s, 0, sizeof(*s));
     s->bg = NOCOLOR;
-    s->bcolor = NOCOLOR;
+    s->bcolor = UNSETCOLOR;
     s->shrink = 1;
     if (p) {
         s->color = p->color; s->fsize = p->fsize; s->lineh = p->lineh; s->align = p->align; s->bold = p->bold;

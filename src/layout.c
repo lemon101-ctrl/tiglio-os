@@ -736,6 +736,7 @@ static int layout_block(int n, int x, int y, int w, int ow, int *bgi_out)
     bx = x + ml;
     cw = bw - extra;
 
+    if (st->maskd) st->bg = NOCOLOR;                    /* icone fatte con maschere: senza immagine restano vuote */
     if (st->bg != NOCOLOR || bt || br || bb || bl) {
         Item *it;
         rect = D->count < MAX_ITEMS ? D->count : -1;
@@ -744,7 +745,7 @@ static int layout_block(int n, int x, int y, int w, int ow, int *bgi_out)
         it->y = y;
         it->w = bw;
         it->color = st->bg;
-        it->color2 = st->bcolor == NOCOLOR ? st->color : st->bcolor;
+        it->color2 = st->bcolor == UNSETCOLOR ? st->color : st->bcolor;
         it->color3 = cur_under;
         it->radius = (u8)(st->radius > 255 ? 255 : st->radius);
         it->bw[0] = (u8)bt; it->bw[1] = (u8)br; it->bw[2] = (u8)bb; it->bw[3] = (u8)bl;

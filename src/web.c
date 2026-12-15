@@ -87,6 +87,128 @@ static void show_page(void)
     html = 0;
 }
 
+/* ---------- download di file ---------- */
+
+static int header_get(const char *name, char *out, int max)
+{
+    const char *p;
+    int n = str_len(name), k = 0;
+    out[0] = 0;
+    for (p = page; *p; p++)
+        if ((p == page || p[-1] == '\n') && starts(p, name) && p[n] == ':') {
+            for (p += n + 1; *p == ' '; p++) ;
+            while (*p && *p != '\r' && *p != '\n' && k < max - 1) out[k++] = *p++;
+            out[k] = 0;
+            return 1;
+        }
+    return 0;
+}
+
+static int is_download(const char *ctype, const char *disp)
+{
+    static const char *const ext[] = {".exe", ".msi", ".zip", ".7z", ".rar", ".tar", ".gz", ".tgz", ".iso", ".bin", ".tig", ".pdf",
+                                      ".apk", ".dmg", ".deb", ".rpm", ".jpg", ".jpeg", ".png", ".gif", ".mp3", ".mp4", ".wav", ".dll"};
+    int i, k, end = 0;
+    for (i = 0; disp[i]; i++)
+        if (starts(disp + i, "attachment")) return 1;
+    while (request_url[end] && request_url[end] != '?' && request_url[end] != '#') end++;
+    for (k = 0; k < (int)(sizeof(ext) / sizeof(ext[0])); k++) {          /* alcuni siti danno tutto come text/plain */
+        int n = str_len(ext[k]);
+        if (end >= n && url_starts(request_url + end - n, ext[k]) && request_url[end - n + n] == request_url[end]) return 1;
+    }
+    if (!ctype[0] || starts(ctype, "text/") || starts(ctype, "application/xhtml") ||
+        starts(ctype, "application/json") || starts(ctype, "application/xml")) return 0;
+    return 1;
+}
+
+/* Nome del file: dall'intestazione o dall'indirizzo, solo caratteri semplici, al massimo 16. */
+static void download_name(char *out, const char *disp)
+{
+    char raw[96];
+    const char *p = 0;
+    int i, n = 0, len;
+    for (i = 0; disp[i]; i++)
+        if (starts(disp + i, "filename=")) { p = disp + i + 9; break; }
+    if (p) {
+        if (*p == '"') p++;
+        while (*p && *p != '"' && *p != ';' && n < 95) raw[n++] = *p++;
+    } else {
+        const char *u = request_url, *last = u;
+        for (; *u && *u != '?' && *u != '#'; u++)
+            if (*u == '/') last = u + 1;
+        while (last < u && n < 95) raw[n++] = *last++;
+    }
+    raw[n] = 0;
+    len = 0;
+    for (i = 0; i < n; i++) {
+        char c = raw[i];
+        if (c == '/' || c == '\\') { len = 0; continue; }
+        out[len++] = (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '.' || c == '-' ? c : '_';
+        if (len > 90) break;
+    }
+    out[len] = 0;
+    if (!len) { str_copy(out, "download", 16); return; }
+    if (len > 16) {                                         /* si tiene la fine, con l'estensione */
+        char tail[8];
+        memcpy(tail, out + len - 6, 7);
+        out[9] = '~';
+        memcpy(out + 10, tail, 7);
+    }
+}
+
+/* Una pagina con l'esito, al posto del documento. */
+static void notice(const char *title, const char *line)
+{
+    kfree(html);
+    html = kmalloc(1200);
+    if (!html) return;
+    html[0] = 0;
+    append(html, "<html><body style=\"background:#f6f8f7;font-family:sans-serif\"><div style=\"max-width:560px;margin:70px auto;padding:28px;"
+                 "background:#fff;border-radius:16px;border:1px solid #dfe5e2\"><h1>", 1200);
+    append(html, title, 1200);
+    append(html, "</h1><p>", 1200);
+    append(html, line, 1200);
+    append(html, "</p></div></body></html>", 1200);
+    css_reset();
+    show_page();
+}
+
+static void save_download(const char *body, int n)
+{
+    char name[24], disp[160], entry[32], line[300], size[16], total[16];
+    int length = 0, i;
+    header_get("content-disposition", disp, sizeof(disp));
+    download_name(name, disp);
+    if (header_get("content-length", total, sizeof(total)))
+        for (i = 0; total[i] >= '0' && total[i] <= '9'; i++) length = length * 10 + total[i] - '0';
+    if (length > APP_MAX || n > APP_MAX) {
+        line[0] = 0;
+        append(line, name, sizeof(line));
+        append(line, T(" e' troppo grande: per ora i file scaricati possono pesare al massimo 255 KB.",
+                       " is too big: downloaded files can be 255 KB at most for now."), sizeof(line));
+        notice(T("Download non riuscito", "Download failed"), line);
+        return;
+    }
+    str_copy(entry, "dl:", sizeof(entry));
+    append(entry, name, sizeof(entry));
+    if (!apps_install(entry, "dl", (const u8 *)body, n)) {
+        notice(T("Download non riuscito", "Download failed"),
+               T("Non c'e' piu' spazio: disinstalla un'app o cancella un download.",
+                 "There is no space left: uninstall an app or delete a download."));
+        return;
+    }
+    str_num(size, (n + 1023) / 1024, 1);
+    line[0] = 0;
+    append(line, name, sizeof(line));
+    append(line, " (", sizeof(line));
+    append(line, size, sizeof(line));
+    append(line, " KB). ", sizeof(line));
+    append(line, T("Si trova nei download: scrivi downloads nel terminale. Se e' un programma .tig, aprilo con: open ",
+                   "It is in your downloads: type downloads in the terminal. If it is a .tig program, open it with: open "), sizeof(line));
+    append(line, entry, sizeof(line));
+    notice(T("Download completato", "Download complete"), line);
+}
+
 static void next_sheet(void)
 {
     if (sheet_next < sheet_count) {
@@ -147,6 +269,12 @@ static void finish(void)
         if (code == 200) css_add(body, n);
         next_sheet();
     } else {
+        {
+            char ctype[64], disp[160];
+            header_get("content-type", ctype, sizeof(ctype));
+            header_get("content-disposition", disp, sizeof(disp));
+            if (code == 200 && is_download(ctype, disp)) { save_download(body, n); return; }
+        }
         job_tab->status = code != 200 ? T("Il sito ha risposto con un errore", "The site answered with an error") : "";
         kfree(html);
         html = kmalloc(n + 1);
@@ -499,6 +627,10 @@ static void draw_border(const Item *it, int x, int y)
 {
     int w = it->w, h = it->h, r = it->radius, t = it->bw[0], rt = it->bw[1], b = it->bw[2], l = it->bw[3];
     u32 bg = it->color != NOCOLOR ? it->color : it->color3;
+    if (it->color2 == NOCOLOR) {                            /* bordo trasparente: resta solo lo sfondo */
+        if (it->color != NOCOLOR) gfx_round(x, y, w, h, r, it->color, 255);
+        return;
+    }
     if (r > 0 && (t || rt || b || l)) {
         int ir = r - (t > l ? t : l);
         gfx_round(x, y, w, h, r, it->color2, 255);

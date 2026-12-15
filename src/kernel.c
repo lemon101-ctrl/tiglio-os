@@ -563,7 +563,7 @@ static int desktop_item(int n)
         if (installed(i) && n-- == 0) return i;
     if (n-- == 0) return -2;
     for (i = 0; i < APP_SLOTS; i++)
-        if (apps_entry(i) && !str_eq(apps_entry(i)->name, "catalog") && n-- == 0) return 1000 + i;
+        if (apps_entry(i) && !str_eq(apps_entry(i)->name, "catalog") && !url_starts(apps_entry(i)->name, "dl:") && n-- == 0) return 1000 + i;
     return -1;
 }
 
@@ -752,6 +752,23 @@ static void run(char *cmd)
         else if (str_eq(arg, "about")) bring_front(ABOUT);
         else if (apps_find(arg) >= 0 && !str_eq(arg, "catalog")) open_installed(apps_find(arg));
         else print("App: notes, paint, about, " "installed id");
+    } else if (str_eq(cmd, "downloads")) {
+        static char list[600];
+        int i, any = 0;
+        list[0] = 0;
+        for (i = 0; i < APP_SLOTS; i++) {
+            const AppEntry *e = apps_entry(i);
+            char num[12];
+            if (!e || !url_starts(e->name, "dl:")) continue;
+            if (str_len(list) > 520) break;
+            str_copy(list + str_len(list), e->name, 24);
+            str_copy(list + str_len(list), "  ", 3);
+            str_num(num, (e->len + 1023) / 1024, 1);
+            str_copy(list + str_len(list), num, 12);
+            str_copy(list + str_len(list), " KB\n", 5);
+            any = 1;
+        }
+        print(any ? list : T("Nessun download", "No downloads"));
     } else if (str_eq(cmd, "reboot")) {
         reset(0);
     } else if (str_eq(cmd, "shutdown")) {

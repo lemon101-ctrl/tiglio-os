@@ -275,6 +275,7 @@ const char *semi_canon(const char *word);   /* parole inglesi di Semi -> italian
 /* --- stringhe --- */
 int  str_len(const char *s);
 int  str_eq(const char *a, const char *b);
+int  url_starts(const char *s, const char *prefix);
 void str_copy(char *dst, const char *src, int max);
 void str_num(char *dst, u64 n, int min_digits);
 void *memset(void *d, int c, unsigned __int64 n);
