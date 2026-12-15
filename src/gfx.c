@@ -315,12 +315,15 @@ int ui_hover(int x, int y, int w, int h)
 }
 
 /* Pulsante a pillola: stile 0 principale, 1 tenue, 2 pericolo, 3 spento. */
+u32 ui_accent = 0x178a5e;
+
 void ui_button(int x, int y, int w, int h, const char *label, int style, int code)
 {
     static const u32 face[4] = {0x178a5e, 0xeef0f2, 0xfdecec, 0xf3f4f6};
     static const u32 over[4] = {0x1ea372, 0xe1e5e9, 0xfbdada, 0xf3f4f6};
     static const u32 ink[4] = {0xffffff, 0x1b1f24, 0xc53030, 0xa0a6b0};
-    gfx_round(x, y, w, h, h / 2, style != 3 && ui_hover(x, y, w, h) ? over[style] : face[style], 255);
+    u32 f = style ? face[style] : ui_accent, o = style ? over[style] : mix(ui_accent, 0xffffff, 40);
+    gfx_round(x, y, w, h, h / 2, style != 3 && ui_hover(x, y, w, h) ? o : f, 255);
     ui_center(x, y + (h - ui_height(F_BOLD)) / 2, w, label, ink[style], F_BOLD);
     if (code && style != 3) ui_hit(x, y, w, h, code);
 }

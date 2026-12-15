@@ -92,6 +92,8 @@ static void keyboard(u8 code)
     if (code == 0x41) { push_key(EV_F7, 0); return; }
     if (code == 0x42) { push_key(EV_F8, 0); return; }
     if (code == 0x43) { push_key(EV_F9, 0); return; }
+    if (code == 0x44) { push_key(EV_F10, 0); return; }
+    if (code == 0x57) { push_key(EV_F11, 0); return; }
     if (code >= 0x3B && code <= 0x40) { push_key(EV_F1 + (code - 0x3B), 0); return; }
     if (layout_it && code == 0x56) { push_key(EV_KEY, shift ? '>' : '<'); return; }
     if (code >= 58) return;

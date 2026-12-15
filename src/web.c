@@ -189,6 +189,14 @@ static void save_download(const char *body, int n)
         notice(T("Download non riuscito", "Download failed"), line);
         return;
     }
+    {
+        char why[80];
+        if (defender_on && defender_check((const u8 *)body, n, why, sizeof(why))) {
+            notify("Tiglio Defender", why);
+            notice(T("Download bloccato da Tiglio Defender", "Download blocked by Tiglio Defender"), why);
+            return;
+        }
+    }
     str_copy(entry, "dl:", sizeof(entry));
     append(entry, name, sizeof(entry));
     if (!apps_install(entry, "dl", (const u8 *)body, n)) {
@@ -206,6 +214,7 @@ static void save_download(const char *body, int n)
     append(line, T("Si trova nei download: scrivi downloads nel terminale. Se e' un programma .tig, aprilo con: open ",
                    "It is in your downloads: type downloads in the terminal. If it is a .tig program, open it with: open "), sizeof(line));
     append(line, entry, sizeof(line));
+    notify(T("Download completato", "Download complete"), name);
     notice(T("Download completato", "Download complete"), line);
 }
 
@@ -302,6 +311,13 @@ static void request_url_load(const char *url)
     remote = secure ? 443 : 80;
     while (*p && *p != '/' && *p != '?' && *p != '#' && n < (int)sizeof(host) - 1) host[n++] = *p++;
     host[n] = 0;
+    for (n = 0; host[n]; n++)                   /* porta scritta nell'indirizzo: host:8080 */
+        if (host[n] == ':') {
+            int k, v = 0;
+            for (k = n + 1; host[k] >= '0' && host[k] <= '9' && v < 65536; k++) v = v * 10 + host[k] - '0';
+            if (v > 0 && v < 65536 && !host[k]) { remote = (u16)v; host[n] = 0; }
+            break;
+        }
     str_copy(path, *p == '/' ? p : "/", URL_MAX);
     if (*p == '?') append(path, p, URL_MAX);
     for (n = 0; path[n]; n++) if (path[n] == '#') path[n] = 0;
@@ -311,7 +327,7 @@ static void request_url_load(const char *url)
     append(request, path, sizeof(request));
     append(request, " HTTP/1.0\r\nHost: ", sizeof(request));
     append(request, host, sizeof(request));
-    append(request, "\r\nUser-Agent: TiglioOS/0.11 (hobby OS)\r\nAccept: text/html,image/png,image/jpeg,*/*\r\nConnection: close\r\n\r\n", sizeof(request));
+    append(request, "\r\nUser-Agent: TiglioOS/0.12 (hobby OS)\r\nAccept: text/html,image/png,image/jpeg,*/*\r\nConnection: close\r\n\r\n", sizeof(request));
     request_len = str_len(request);
     page_len = 0;
 

@@ -13,14 +13,14 @@
 
 enum { TERM, NOTES, PAINT, ABOUT, FILES, SETTINGS, WEB, CODE, STORE, SCREEN };
 
-typedef struct { const char *title; int x, y, w, h, open; } Window;
+typedef struct { const char *title; int x, y, w, h, open, max, min, sx, sy, sw, sh; } Window;
 static Window win[APPS] = {
     {"Terminale", 340, 70, 9 * COLS + 30, ROWS * 19 + HEAD + 22, 0},
     {"Note",      300, 120, 560, 390, 0},
     {"Disegno",   400, 90, CW * CELL + 24, CH * CELL + HEAD + 60, 0},
     {"Info",      400, 200, 460, HEAD + 190, 0},
     {"File",      330, 80, 580, 510, 0},
-    {"Impostazioni", 380, 110, 520, HEAD + 350, 0},
+    {"Impostazioni", 300, 80, 780, HEAD + 480, 0},
     {"Web",       150, 46, 1060, 670, 0},
     {"Codice",    260, 46, 940, HEAD + 624, 0},
     {"Store",     230, 56, 900, 640, 0},
@@ -40,6 +40,13 @@ static u32 app_screen[APP_W * APP_H];
 static int app_keys[32], app_head, app_tail, app_dirty, data_dirty;
 static int store_row;
 static int cursor_style;
+static int dark_mode, accent, clock24 = 1, show_icons = 1, dnd, locked;
+static int get_answer(const char *cmd);
+static void get_start(const char *arg);
+static void defender_scan_all(void);
+static void settings_key(int type);
+static void toggle_max(int id);
+static void minimize(int id);
 static char screen[ROWS][COLS + 1];
 static int rows_used;
 static char line[COLS - 2];
@@ -107,7 +114,9 @@ static void clock_text(char *out)    /* ora dell'orologio CMOS */
         m = (u8)((m & 15) + (m >> 4) * 10);
         h = (u8)((h & 15) + ((h & 0x70) >> 4) * 10) | (h & 0x80);
     }
-    str_num(out, h & 0x7f, 2);
+    h &= 0x7f;
+    if (!clock24) h = h % 12 ? h % 12 : 12;
+    str_num(out, h, 2);
     out[2] = ':';
     str_num(out + 3, m, 2);
 }
@@ -122,6 +131,7 @@ static void bring_front(int id)
     for (i = 0; i < APPS; i++) if (order[i] != id) order[j++] = order[i];
     order[APPS - 1] = id;
     win[id].open = 1;
+    win[id].min = 0;
     if (id == CODE) code_open();
     if (id == STORE && !was) store_refresh();
 }
@@ -337,6 +347,13 @@ static void stop_program(void)
 /* Un programma alla volta usa lo schermo: il precedente si ferma. */
 static void start_program(const char *name, const char *data, int len)
 {
+    char why[80];
+    if (defender_on && defender_check((const u8 *)data, len, why, sizeof(why))) {
+        print(T("Tiglio Defender ha bloccato il programma:", "Tiglio Defender blocked the program:"));
+        print(why);
+        notify("Tiglio Defender", why);
+        return;
+    }
     stop_program();
     from_code = 0;
     memset(prog_back, 0, sizeof(prog_back));
@@ -441,7 +458,7 @@ static void restore_examples(void)
 static void welcome(int first_time)
 {
     rows_used = 0;
-    print(T("Benvenuto in Tiglio OS 0.11", "Welcome to Tiglio OS 0.11"));
+    print(T("Benvenuto in Tiglio OS 0.12", "Welcome to Tiglio OS 0.12"));
     print(disk_text());
     if (first_time) {
         add_file(T("leggimi.txt", "readme.txt"), T("Benvenuto in Tiglio OS!", "Welcome to Tiglio OS!"));
@@ -648,6 +665,7 @@ static void run(char *cmd)
     rest = arg;
     while (*rest && *rest != ' ') rest++;
 
+    if (get_answer(cmd)) return;
     if (!*cmd) return;
     if (str_eq(cmd, "help")) {
         print("help  clear  about  echo  time  uptime  mem");
@@ -657,6 +675,8 @@ static void run(char *cmd)
         print("exec ciao|crash|priv|spia");
         print(T("edit FILE  build FILE.semi  run FILE  stop  esempi  layout", "edit FILE  build FILE.semi  run FILE  stop  examples  layout"));
         print(T("net  ping NOME|IP  hw  web INDIRIZZO|RICERCA (F7)", "net  ping NAME|IP  hw  web ADDRESS|SEARCH (F7)"));
+        print(T("get INDIRIZZO (anche curl, wget)  downloads", "get ADDRESS (also curl, wget)  downloads"));
+        print(T("defender scan|on|off  lock", "defender scan|on|off  lock"));
         print(T("F1 terminale  F2 note  F3 disegno  F4 info  Esc chiudi", "F1 terminal  F2 notes  F3 paint  F4 info  Esc close"));
     } else if (str_eq(cmd, "clear")) {
         rows_used = 0;
@@ -769,6 +789,15 @@ static void run(char *cmd)
             any = 1;
         }
         print(any ? list : T("Nessun download", "No downloads"));
+    } else if (str_eq(cmd, "get") || str_eq(cmd, "curl") || str_eq(cmd, "wget")) {
+        get_start(arg);
+    } else if (str_eq(cmd, "defender")) {
+        if (str_eq(arg, "scan")) defender_scan_all();
+        else if (str_eq(arg, "on") || str_eq(arg, "off")) { defender_on = str_eq(arg, "on"); save_settings(); }
+        print(defender_on ? T("Tiglio Defender: protezione attiva", "Tiglio Defender: protection on")
+                          : T("Tiglio Defender: protezione disattivata", "Tiglio Defender: protection off"));
+    } else if (str_eq(cmd, "lock")) {
+        locked = 1;
     } else if (str_eq(cmd, "reboot")) {
         reset(0);
     } else if (str_eq(cmd, "shutdown")) {
@@ -813,8 +842,14 @@ static void save_settings(void)
     f->data[4] = (char)('0' + (removed & 15));
     f->data[5] = (char)('0' + ((removed >> 4) & 15));
     f->data[6] = 'c';
-    f->data[7] = 0;
-    f->len = 7;
+    f->data[7] = (char)('0' + dark_mode);
+    f->data[8] = (char)('0' + accent);
+    f->data[9] = (char)('0' + clock24);
+    f->data[10] = (char)('0' + show_icons);
+    f->data[11] = (char)('0' + dnd);
+    f->data[12] = (char)('0' + defender_on);
+    f->data[13] = 0;
+    f->len = 13;
     save();
 }
 
@@ -829,6 +864,14 @@ static int load_settings(void)
     if (f->data[3] >= '0' && f->data[3] <= '3') cursor_style = f->data[3] - '0';
     if (f->len >= 6) removed = ((f->data[4] - '0') & 15) | (((f->data[5] - '0') & 15) << 4);
     if (f->len < 7) removed |= 1 << CODE;       /* configurazione di prima dell'app Codice */
+    if (f->len >= 13) {
+        dark_mode = f->data[7] == '1';
+        if (f->data[8] >= '0' && f->data[8] <= '5') accent = f->data[8] - '0';
+        clock24 = f->data[9] != '0';
+        show_icons = f->data[10] != '0';
+        dnd = f->data[11] == '1';
+        defender_on = f->data[12] != '0';
+    }
     return 1;
 }
 
@@ -987,6 +1030,7 @@ static void key_event(KeyEvent *e)
 {
     int top = order[APPS - 1];
 
+    if (locked) { locked = 0; return; }
     if (setup_step) {
         if (e->type == EV_KEY) setup_key(e->ch);
         return;
@@ -1000,7 +1044,9 @@ static void key_event(KeyEvent *e)
             if (win[order[i]].open) { bring_front(order[i]); break; }
         return;
     }
-    if (!win[top].open) return;
+    if (!win[top].open || win[top].min) return;
+    if (e->type == EV_F11) { toggle_max(top); return; }         /* schermo intero */
+    if (e->type == EV_F10) { minimize(top); return; }           /* riduci nel dock */
     if (top == CODE && lesson_running()) {          /* i tasti vanno al programma */
         if (e->type == EV_ESC) lesson_stop();
         else if (e->type == EV_KEY) prog_key = (u8)e->ch;
@@ -1028,6 +1074,7 @@ static void key_event(KeyEvent *e)
     }
     if (top == WEB) { web_key(e->type, e->ch); return; }
     if (top == CODE) { code_key(e->type, e->ch); return; }
+    if (top == SETTINGS) { settings_key(e->type == EV_KEY && e->ch == '\n' ? -1 : e->type); return; }
     if (e->type == EV_UP || e->type == EV_DOWN) return;
     if (e->type >= EV_COPY) { if (top == NOTES && e->type <= EV_PASTE) text_action(e->type); return; }
 
@@ -1087,6 +1134,7 @@ void kernel_main(BootInfo *bi)
     disk_init();
     if (load_settings()) welcome(0);
     else setup_step = 1;        /* primo avvio */
+    ui_accent = accents[accent];
 
     mem_init(bi->heap_base, bi->heap_size);
     apps_init();

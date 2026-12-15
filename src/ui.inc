@@ -1,17 +1,22 @@
 /* Desktop, finestre, Store e primo avvio: disegno e mouse.
    Incluso da kernel.c. SPDX-License-Identifier: MIT */
 
-#define INK    0x1b1f24
-#define MUTED  0x6b7280
-#define SOFT   0xf3f4f6
-#define RULE   0xe5e7eb
-#define ACCENT 0x178a5e
+#define INK    (dark_mode ? 0xe6e8ebu : 0x1b1f24u)
+#define MUTED  (dark_mode ? 0x9aa3adu : 0x6b7280u)
+#define SOFT   (dark_mode ? 0x2a2f36u : 0xf3f4f6u)
+#define RULE   (dark_mode ? 0x3a4048u : 0xe5e7ebu)
+#define CARD   (dark_mode ? 0x22262cu : 0xffffffu)
+#define ACCENT ui_accent
+#define URL_LEN 640
 #define TOPBAR 30
 #define DESK   100              /* "proprietario" di desktop e dock */
 
 enum { HIT_CLOSE = 1, HIT_APP = 100, HIT_DESK = 200, HIT_GET = 300, HIT_OPEN = 340,
        HIT_REMOVE = 380, HIT_CARD = 420, HIT_CAT = 460, HIT_FILE = 500, HIT_FBTN = 600,
        HIT_SET = 700, HIT_BRUSH = 750, HIT_CHOICE = 800, HIT_NEXT = 850, HIT_REFRESH = 90 };
+
+static void open_installed(int slot);
+#include "shell.inc"
 
 static int store_cat, store_scroll, store_follow = 1;
 
@@ -154,7 +159,7 @@ static void draw_store(Window *w, int x, int y)
         int cx = x + (i % 2) * (cw + 12), cy = top + i / 2 * 92, on = installed(row);
         int progress = row >= SYSTEM_APPS ? store_progress(app) : -1;
         gfx_round(cx, cy, cw, 82, 14, row == store_row ? 0x2bb583 : RULE, 255);
-        gfx_round(cx + 2, cy + 2, cw - 4, 78, 12, ui_hover(cx, cy, cw, 82) ? 0xf7faf9 : 0xffffff, 255);
+        gfx_round(cx + 2, cy + 2, cw - 4, 78, 12, ui_hover(cx, cy, cw, 82) ? SOFT : CARD, 255);
         ui_hit(cx, cy, cw, 82, HIT_CARD + row);
         if (row < SYSTEM_APPS) gfx_icon(row, cx + 14, cy + 13, 0);
         else app_tile(cat_apps[app].id, cx + 14, cy + 13);
@@ -198,14 +203,14 @@ static void draw_store(Window *w, int x, int y)
 
 static void draw_header(int id, Window *w, int active)
 {
-    int dark = id == TERM, cx = w->x + w->w - 34;
-    u32 face = dark ? 0x1c2128 : id == WEB ? 0xe8eaed : 0xfbfbfc;
+    int dark = id == TERM || (dark_mode && id != WEB), cx = w->x + w->w - 34, i;
+    u32 face = id == TERM ? 0x1c2128 : id == WEB ? 0xe8eaed : dark_mode ? 0x2a2f36 : 0xfbfbfc;
 
     gfx_round(w->x, w->y, w->w, 2 * RADIUS + 4, RADIUS, face, 255);
     gfx_rect(w->x, w->y + RADIUS + 4, w->w, HEAD - RADIUS - 4, face);
     if (id != WEB) {
         const char *title = id == NOTES ? editing : app_name(id);
-        u32 ink = active ? (dark ? 0xe6e8eb : INK) : 0x9ca3af;
+        u32 ink = active ? (dark ? 0xe6e8eb : 0x1b1f24) : 0x9ca3af;
         ui_center(w->x, w->y + 10, w->w, title, ink, F_BOLD);
         if (id < SCREEN) gfx_icon(id, w->x + 12, w->y + 8, 2);
     }
@@ -217,13 +222,24 @@ static void draw_header(int id, Window *w, int active)
         gfx_glyph(G_CLOSE, cx + 5, w->y + 12, dark ? 0xc9d1d9 : 0x4b5563);
     }
     ui_hit(cx, w->y + 7, 26, 26, HIT_CLOSE);
+    for (i = 0; i < 2; i++) {                       /* ingrandisci e riduci */
+        int bx = cx - 32 * (i + 1), by = w->y + 7, can = i == 1 || resizable(id);
+        u32 ink = !can ? (dark ? 0x4b5563 : 0xc4c9d0) : dark ? 0xc9d1d9 : 0x4b5563;
+        gfx_round(bx, by, 26, 26, 13, can && ui_hover(bx, by, 26, 26) ? (dark ? 0x3a4048 : 0xd7dade) : (dark ? 0x2d333b : 0xe4e6e9), 255);
+        if (i == 0) {
+            if (w->max) { gfx_rect(bx + 10, by + 7, 9, 1, ink); gfx_rect(bx + 18, by + 7, 1, 9, ink); }
+            gfx_rect(bx + 7, by + 10, 9, 1, ink); gfx_rect(bx + 7, by + 18, 9, 1, ink);
+            gfx_rect(bx + 7, by + 10, 1, 9, ink); gfx_rect(bx + 15, by + 10, 1, 9, ink);
+        } else gfx_rect(bx + 8, by + 13, 10, 2, ink);
+        if (can) ui_hit(bx, by, 26, 26, i ? HIT_MIN : HIT_MAX);
+    }
 }
 
 static void draw_window(int id, int active)
 {
     Window *w = &win[id];
     int i, j, x = w->x, y = w->y;
-    u32 body = id == TERM ? 0x12151a : 0xffffff;
+    u32 body = id == TERM ? 0x12151a : id == WEB || id == CODE || id == SCREEN ? 0xffffff : CARD;
 
     ui_hits_owner(id);
     gfx_shadow(x, y + 8, w->w, w->h - 4, RADIUS, active ? 30 : 18, active ? 120 : 80);
@@ -238,6 +254,14 @@ static void draw_window(int id, int active)
         ui_text(x + 32, y + 10 + rows_used * 19, line, 0xffffff, F_MONO);
         if (active && (ticks / 50) % 2 == 0)
             gfx_rect(x + 32 + ui_width(line, F_MONO), y + 11 + rows_used * 19, 8, 16, 0x4ade80);
+        if (get_state == 1) {                       /* download in corso: byte veri */
+            char kb[40];
+            str_copy(kb, T("Scarico ", "Downloading "), 16);
+            str_num(kb + str_len(kb), web_fetch_bytes() / 1024, 1);
+            str_copy(kb + str_len(kb), " KB", 4);
+            gfx_round(x + w->w - 190, w->y + w->h - 36, 176, 26, 13, 0x2d333b, 255);
+            ui_text(x + w->w - 176, w->y + w->h - 32, kb, 0x4ade80, F_SMALL);
+        }
     } else if (id == NOTES) {
         File *f = fs_find(editing);
         int cx = 0, cy = 0, first, total = 0, cw = ui_char_width('m', F_MONO);
@@ -303,35 +327,11 @@ static void draw_window(int id, int active)
     } else if (id == WEB) {
         web_draw(x, w->y, w->w, w->h);
     } else if (id == SETTINGS) {
-        static const char *const pointer_it[4] = {"Bianco", "Nero", "Giallo", "Grande"};
-        static const char *const pointer_en[4] = {"White", "Black", "Yellow", "Large"};
-        static const char *const paper_it[4] = {"Bosco", "Oceano", "Tramonto", "Grafite"};
-        static const char *const paper_en[4] = {"Forest", "Ocean", "Sunset", "Graphite"};
-        char out[COLS + 1];
-        const char *label[4], *value[4];
-        label[0] = T("Lingua", "Language");     value[0] = T("Italiano", "English");
-        label[1] = T("Tastiera", "Keyboard");   value[1] = layout_it ? T("Italiana", "Italian") : T("Americana", "US");
-        label[2] = T("Puntatore", "Pointer");   value[2] = T(pointer_it[cursor_style], pointer_en[cursor_style]);
-        label[3] = T("Sfondo", "Wallpaper");    value[3] = T(paper_it[wallpaper], paper_en[wallpaper]);
-        gfx_round(x + 16, y + 10, w->w - 32, 4 * 48 + 8, 14, SOFT, 255);
-        for (i = 0; i < 4; i++) {
-            int ry = y + 14 + i * 48;
-            if (ui_hover(x + 20, ry, w->w - 40, 46)) gfx_round(x + 20, ry, w->w - 40, 46, 10, RULE, 255);
-            ui_text(x + 34, ry + 12, label[i], INK, F_BODY);
-            ui_text(x + w->w - 66 - ui_width(value[i], F_BOLD), ry + 12, value[i], ACCENT, F_BOLD);
-            gfx_glyph(G_FORWARD, x + w->w - 52, ry + 15, 0x9ca3af);
-            ui_hit(x + 20, ry, w->w - 40, 46, HIT_SET + i);
-        }
-        ui_text(x + 20, y + 222, T("Rete e dispositivi", "Network and devices"), INK, F_BOLD);
-        cable_text(out);     ui_text(x + 20, y + 248, out, MUTED, F_BODY);
-        wifi_text(out);      ui_text(x + 20, y + 270, out, MUTED, F_BODY);
-        bluetooth_text(out); ui_text(x + 20, y + 292, out, MUTED, F_BODY);
-        ui_text(x + 20, y + 314, disk_state == DISK_OK ? T("Disco dati pronto", "Data disk ready")
-                                                       : T("Nessun disco: solo RAM", "No disk: RAM only"), MUTED, F_BODY);
+        settings_draw(w, x, y);
     } else {
         gfx_icon(STORE, x + 24, y + 20, 0);
         ui_text(x + 96, y + 18, "Tiglio OS", INK, F_HERO);
-        ui_text(x + 98, y + 64, T("Versione 0.11", "Version 0.11"), MUTED, F_BODY);
+        ui_text(x + 98, y + 64, T("Versione 0.12", "Version 0.12"), MUTED, F_BODY);
         ui_text(x + 24, y + 102, T("Un sistema operativo scritto da zero.", "An operating system written from scratch."), INK, F_BODY);
         ui_text(x + 24, y + 126, T("Open source, licenza MIT.", "Open source, MIT license."), INK, F_BODY);
         ui_text(x + 24, y + 150, T("Nessun account, nessuna raccolta di dati.", "No accounts, no data collection."), INK, F_BODY);
@@ -344,6 +344,7 @@ static void draw_desktop(void)
 {
     int n, item;
     ui_hits_owner(DESK);
+    if (!show_icons) return;
     for (n = 0; (item = desktop_item(n)) != -1; n++) {
         int cx = 18 + n / 7 * 96, cy = TOPBAR + 14 + n % 7 * 94;
         const AppEntry *e = item >= 1000 ? apps_entry(item - 1000) : 0;
@@ -366,12 +367,20 @@ static void draw_bars(void)
 
     ui_hits_owner(DESK);
     gfx_round(0, 0, screen_w, TOPBAR, 0, 0x05080c, 130);
+    if (power_menu || ui_hover(4, 2, 100, 26)) gfx_round(4, 2, 100, 26, 9, 0xffffff, 40);
     gfx_icon(STORE, 12, 3, 2);
     x = 44 + ui_text(44, 5, "Tiglio", 0xffffff, F_BOLD);
-    if (win[top].open) ui_text(x + 18, 5, app_name(top), 0xdbe4ee, F_BODY);
+    ui_hit(4, 2, 100, 26, HIT_POWER);
+    if (win[top].open && !win[top].min) ui_text(x + 18, 5, app_name(top), 0xdbe4ee, F_BODY);
     clock_text(t);
-    ui_text(screen_w - 16 - ui_width(t, F_BOLD), 5, t, 0xffffff, F_BOLD);
-    x = screen_w - 80;
+    x = screen_w - 16 - ui_width(t, F_BOLD);
+    ui_text(x, 5, t, 0xffffff, F_BOLD);
+    x -= 34;
+    if (notice_panel || ui_hover(x - 6, 2, 28, 26)) gfx_round(x - 6, 2, 28, 26, 9, 0xffffff, 40);
+    draw_bell(x, 6, 0xffffff);
+    if (unread) gfx_round(x + 11, 4, 8, 8, 4, 0xef4444, 255);
+    ui_hit(x - 6, 2, 28, 26, HIT_BELL);
+    x -= 34;
     gfx_round(x, 11, 8, 8, 4, net_ip() ? 0x4ade80 : 0x9ca3af, 255);
     x -= 8 + ui_width(net_ip() ? T("Online", "Online") : T("Senza rete", "Offline"), F_SMALL);
     ui_text(x, 6, net_ip() ? "Online" : T("Senza rete", "Offline"), 0xdbe4ee, F_SMALL);
@@ -386,7 +395,7 @@ static void draw_bars(void)
         if (!(removed & (1 << i))) {
             int hover = ui_hover(x - 6, y, 56, 62);
             gfx_icon(i, x, hover ? y + 4 : y + 8, 1);
-            if (win[i].open) gfx_round(x + 19, y + 55, 6, 4, 2, 0xffffff, 255);
+            if (win[i].open) gfx_round(x + (win[i].min ? 21 : 19), y + 55, win[i].min ? 3 : 6, 4, 2, 0xffffff, 255);
             if (hover) {
                 const char *name = app_name(i);
                 int w = ui_width(name, F_SMALL) + 20;
@@ -436,12 +445,16 @@ static void draw(void)
     ui_hits_reset();
     gfx_clip_off();
     gfx_wallpaper(wallpaper);
-    if (setup_step) draw_setup();
+    if (locked) draw_lock();
+    else if (setup_step) draw_setup();
     else {
         draw_desktop();
         for (i = 0; i < APPS; i++)
-            if (win[order[i]].open) draw_window(order[i], i == APPS - 1);
+            if (win[order[i]].open && !win[order[i]].min) draw_window(order[i], i == APPS - 1);
         draw_bars();
+        draw_toasts();
+        if (notice_panel) draw_notice_panel();
+        if (power_menu) draw_power_menu();
     }
     gfx_pointer(cursor_style, mouse_x, mouse_y);
     gfx_flip();
@@ -452,7 +465,9 @@ static void draw(void)
 static void window_click(int id, int code)
 {
     Window *w = &win[id];
-    if (code == HIT_CLOSE) {
+    if (code == HIT_MAX) toggle_max(id);
+    else if (code == HIT_MIN) minimize(id);
+    else if (code == HIT_CLOSE) {
         if (id == SCREEN) stop_program();
         if (id == CODE) lesson_stop();
         close_window(id);
@@ -460,7 +475,8 @@ static void window_click(int id, int code)
         if (code >= HIT_FBTN) files_action(file_keys[code - HIT_FBTN]);
         else if (code >= HIT_FILE) { selected = code - HIT_FILE; confirm_delete = -1; }
     } else if (id == SETTINGS) {
-        if (code >= HIT_SET) settings_action("ltps"[code - HIT_SET]);
+        if (code >= HIT_ROW) settings_click(settings_section, code - HIT_ROW);
+        else if (code >= HIT_SEC) settings_section = code - HIT_SEC;
     } else if (id == PAINT) {
         if (code >= HIT_BRUSH) brush = code - HIT_BRUSH;
     } else if (id == CODE) {
@@ -488,6 +504,17 @@ static void mouse_update(void)
         if (win[top].open && top == STORE) store_scroll += turn * 60;
         else if (win[top].open && top == WEB) web_scroll(turn * 3);
     }
+    if (down && !was_down && locked) { locked = 0; was_down = down; return; }
+    if (down && !was_down && !setup_step) {           /* barra in alto, notifiche e menu */
+        code = ui_hit_at(DESK, mouse_x, mouse_y);
+        if (code == HIT_POWER) { power_menu = !power_menu; notice_panel = 0; was_down = down; return; }
+        if (code >= HIT_PMENU && code < HIT_PMENU + 3) { power_action(code - HIT_PMENU); was_down = down; return; }
+        if (code == HIT_BELL) { notice_panel = !notice_panel; unread = 0; power_menu = 0; was_down = down; return; }
+        if (code == HIT_CLEAR) { notice_count = 0; was_down = down; return; }
+        if (code == HIT_DND) { dnd = !dnd; save_settings(); was_down = down; return; }
+        if (code == HIT_BELL + 1000) { was_down = down; return; }
+        if (power_menu || notice_panel) { power_menu = notice_panel = 0; was_down = down; return; }
+    }
     if (down && !was_down) {
         if (setup_step) {
             code = ui_hit_at(DESK, mouse_x, mouse_y);
@@ -500,12 +527,21 @@ static void mouse_update(void)
             for (i = APPS - 1; i >= 0; i--) {
                 Window *w = &win[order[i]];
                 int id = order[i];
-                if (!w->open || !inside(w->x, w->y, w->w, w->h)) continue;
+                if (!w->open || w->min || !inside(w->x, w->y, w->w, w->h)) continue;
                 hit = 1;
                 bring_front(id);
                 code = ui_hit_at(id, mouse_x, mouse_y);
                 if (code) window_click(id, code);
-                else if (mouse_y < w->y + HEAD) { drag = id; dx = mouse_x - w->x; dy = mouse_y - w->y; }
+                else if (mouse_y < w->y + HEAD) {
+                    static u64 last_click;
+                    static int last_id = -1;
+                    if (last_id == id && ticks - last_click < 40) { toggle_max(id); last_id = -1; }     /* doppio clic */
+                    else {
+                        last_id = id;
+                        last_click = ticks;
+                        if (!w->max) { drag = id; dx = mouse_x - w->x; dy = mouse_y - w->y; }
+                    }
+                }
                 break;
             }
             if (!hit && (code = ui_hit_at(DESK, mouse_x, mouse_y)) >= HIT_DESK) {

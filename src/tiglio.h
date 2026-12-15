@@ -76,7 +76,7 @@ extern int screen_w, screen_h;
 enum { EV_NONE, EV_KEY, EV_F1, EV_F2, EV_F3, EV_F4, EV_F5, EV_F6, EV_TAB, EV_ESC,
        EV_COPY, EV_CUT, EV_PASTE,
        EV_F7, EV_UP, EV_DOWN, EV_F8,
-       EV_F9, EV_LEFT, EV_RIGHT, EV_PGUP, EV_PGDN };
+       EV_F9, EV_LEFT, EV_RIGHT, EV_PGUP, EV_PGDN, EV_F10, EV_F11 };
 typedef struct { int type; char ch; } KeyEvent;
 void interrupts_init(void);
 int  input_key(KeyEvent *out);
@@ -276,6 +276,11 @@ const char *semi_canon(const char *word);   /* parole inglesi di Semi -> italian
 int  str_len(const char *s);
 int  str_eq(const char *a, const char *b);
 int  url_starts(const char *s, const char *prefix);
+void notify(const char *title, const char *text);           /* notifica in alto a destra */
+extern int defender_on;
+int  defender_check(const u8 *data, int len, char *why, int max);
+int  pe_convert(const u8 *pe, int len, u8 **out, char *report, int max);
+extern u32 ui_accent;                                       /* colore principale scelto */
 void str_copy(char *dst, const char *src, int max);
 void str_num(char *dst, u64 n, int min_digits);
 void *memset(void *d, int c, unsigned __int64 n);

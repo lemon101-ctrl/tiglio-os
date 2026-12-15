@@ -14,8 +14,14 @@ if ($LASTEXITCODE) { throw 'Errore in user.asm' }
 & "$bin\ml64.exe" /nologo /c "/Fo$out\isr.obj" "$root\src\isr.asm"
 if ($LASTEXITCODE) { throw 'Errore in isr.asm' }
 
+# Funzioni di Windows per gli .exe convertiti: codice dentro src\winstub.h
+& "$bin\ml64.exe" /nologo /c "/Fo$out\winstub.obj" "$root\src\winstub.asm"
+if ($LASTEXITCODE) { throw 'Errore in winstub.asm' }
+python -I "$root\tools\stub2c.py" "$out\winstub.obj" "$root\src\winstub.h"
+if ($LASTEXITCODE) { throw 'Errore in stub2c.py' }
+
 $objs = @("$out\isr.obj", "$out\user.obj")
-foreach ($name in 'boot', 'hw', 'gfx', 'lib', 'disk', 'mem', 'paging', 'task', 'apps', 'store', 'css', 'html', 'layout', 'pci', 'net', 'web', 'tig', 'code', 'kernel') {
+foreach ($name in 'boot', 'hw', 'gfx', 'lib', 'disk', 'mem', 'paging', 'task', 'apps', 'store', 'pe', 'defender', 'css', 'html', 'layout', 'pci', 'net', 'web', 'tig', 'code', 'kernel') {
     & $cl /nologo /c /O2 /GS- /Gs1000000 /Zl /W3 "/Fo$out\$name.obj" "$root\src\$name.c"
     if ($LASTEXITCODE) { throw "Errore in $name.c" }
     $objs += "$out\$name.obj"
