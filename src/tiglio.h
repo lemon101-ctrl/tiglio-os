@@ -156,6 +156,7 @@ typedef struct { int level; const char *title_it, *title_en, *text_it, *text_en,
 extern const Lesson lessons[];
 extern const int lesson_count;
 void code_open(void);
+int  code_suggesting(void);
 void code_key(int type, char c);
 void code_click(int code, int px, int py);
 void code_draw(int x, int y, const u8 *screen, const u32 *palette);
@@ -281,6 +282,25 @@ extern int defender_on;
 int  defender_check(const u8 *data, int len, char *why, int max);
 int  pe_convert(const u8 *pe, int len, u8 **out, char *report, int max);
 extern u32 ui_accent;                                       /* colore principale scelto */
+
+/* --- audio (audio.c) --- */
+extern int audio_volume;                    /* 0-100 */
+void audio_init(void);
+void audio_tick(void);                      /* dal timer */
+int  audio_ready(void);
+int  audio_space(void);                     /* frame scrivibili, -1 senza audio */
+int  audio_write(const short *frames, int count);   /* stereo 48 kHz */
+void audio_effect(const short *frames, int count);
+void audio_chime(void);
+void audio_text(char *out);
+void audio_debug(char *out);
+int  paging_identity(u64 phys);             /* rende raggiungibili registri sopra i 4 GB */
+
+/* --- servizi per le app --- */
+void app_clipboard(const char *text, int len);
+int  app_music_read(const char *name, u8 *out, int max);
+int  app_music_write(const char *name, const u8 *data, int len);
+int  app_music_name(int index, char *out);
 void str_copy(char *dst, const char *src, int max);
 void str_num(char *dst, u64 n, int min_digits);
 void *memset(void *d, int c, unsigned __int64 n);

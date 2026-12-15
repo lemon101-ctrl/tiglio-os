@@ -32,6 +32,7 @@ static void print(const char *s);
 static int setup_step;      /* 1..4 durante il primo avvio, poi 0 */
 static int removed = 1 << CODE;     /* app disinstallate, un bit ciascuna; Codice si scarica dallo Store */
 static int from_code;               /* il programma in corso e' dell'app Codice */
+static char text_clip[FS_SIZE];     /* testo copiato nell'editor e dalle app */
 static u8 prog_back[CH][CW], prog_front[CH][CW];    /* schermo dei programmi */
 static int prog_task = -1, prog_key;
 static char prog_name[FS_NAME];
@@ -336,6 +337,56 @@ int app_restore(const char *program, u8 *out, int max)
     return max;
 }
 
+/* ---------- servizi per le app ---------- */
+
+void app_clipboard(const char *text, int len)
+{
+    if (len > FS_SIZE - 1) len = FS_SIZE - 1;
+    memcpy(text_clip, text, len);
+    text_clip[len] = 0;
+}
+
+/* I file di musica (.tmu) sono comuni a tutte le app: Tiglio Music li scrive,
+   Tiglio Pubblica li legge. Nessun altro file e' raggiungibile cosi'. */
+static int music_name(const char *name)
+{
+    int n = str_len(name), i;
+    if (n < 5 || n >= FS_NAME || !str_eq(name + n - 4, ".tmu")) return 0;
+    for (i = 0; i < n - 4; i++) {
+        char c = name[i];
+        if (!((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '-' || c == '_')) return 0;
+    }
+    return 1;
+}
+
+int app_music_read(const char *name, u8 *out, int max)
+{
+    File *f;
+    if (!music_name(name) || !(f = fs_find(name))) return -1;
+    if (max > f->len) max = f->len;
+    memcpy(out, f->data, max);
+    return max;
+}
+
+int app_music_write(const char *name, const u8 *data, int len)
+{
+    File *f;
+    if (!music_name(name) || len < 0 || len >= FS_SIZE || !(f = fs_create(name))) return 0;
+    memcpy(f->data, data, len);
+    f->data[len] = 0;
+    f->len = len;
+    data_dirty = 1;
+    return 1;
+}
+
+int app_music_name(int index, char *out)
+{
+    int i;
+    for (i = 0; i < FS_FILES; i++)
+        if (fs[i].used && music_name(fs[i].name) && index-- == 0) { str_copy(out, fs[i].name, FS_NAME); return 1; }
+    return 0;
+}
+
 static int from_code_flag(void) { return from_code && order[APPS - 1] == CODE; }
 
 static void stop_program(void)
@@ -458,7 +509,7 @@ static void restore_examples(void)
 static void welcome(int first_time)
 {
     rows_used = 0;
-    print(T("Benvenuto in Tiglio OS 0.12", "Welcome to Tiglio OS 0.12"));
+    print(T("Benvenuto in Tiglio OS 0.13", "Welcome to Tiglio OS 0.13"));
     print(disk_text());
     if (first_time) {
         add_file(T("leggimi.txt", "readme.txt"), T("Benvenuto in Tiglio OS!", "Welcome to Tiglio OS!"));
@@ -670,7 +721,8 @@ static void run(char *cmd)
     if (str_eq(cmd, "help")) {
         print("help  clear  about  echo  time  uptime  mem");
         print(T("ls  cat FILE  write FILE TESTO  rm FILE", "ls  cat FILE  write FILE TEXT  rm FILE"));
-        print("open notes|paint|about   disk  reboot  shutdown");
+        print("open notes|paint|about|files|settings|web|code|store");
+        print("disk  reboot  shutdown  audio  beep");
         print("primes  ps  kill N  memtest");
         print("exec ciao|crash|priv|spia");
         print(T("edit FILE  build FILE.semi  run FILE  stop  esempi  layout", "edit FILE  build FILE.semi  run FILE  stop  examples  layout"));
@@ -734,7 +786,19 @@ static void run(char *cmd)
     } else if (str_eq(cmd, "ping")) {
         net_ping(arg);
     } else if (str_eq(cmd, "hw")) {
+        char sound[64];
         list_hardware();
+        audio_text(sound);
+        print(sound);
+    } else if (str_eq(cmd, "audio")) {
+        char sound[64];
+        audio_text(sound);
+        print(sound);
+        audio_debug(sound);
+        if (sound[0]) print(sound);
+    } else if (str_eq(cmd, "beep")) {
+        if (audio_ready()) audio_chime();
+        else print(T("Nessuna scheda audio pronta (vedi hw)", "No audio card ready (see hw)"));
     } else if (str_eq(cmd, "exec")) {
         exec(arg);
     } else if (str_eq(cmd, "ps")) {
@@ -770,8 +834,13 @@ static void run(char *cmd)
         if (str_eq(arg, "notes")) bring_front(NOTES);
         else if (str_eq(arg, "paint")) bring_front(PAINT);
         else if (str_eq(arg, "about")) bring_front(ABOUT);
+        else if (str_eq(arg, "files")) bring_front(FILES);
+        else if (str_eq(arg, "settings")) bring_front(SETTINGS);
+        else if (str_eq(arg, "web")) bring_front(WEB);
+        else if (str_eq(arg, "code")) bring_front(CODE);
+        else if (str_eq(arg, "store")) bring_front(STORE);
         else if (apps_find(arg) >= 0 && !str_eq(arg, "catalog")) open_installed(apps_find(arg));
-        else print("App: notes, paint, about, " "installed id");
+        else print(T("App: notes paint about files settings web code store, o un'app installata", "App: notes paint about files settings web code store, or an installed app"));
     } else if (str_eq(cmd, "downloads")) {
         static char list[600];
         int i, any = 0;
@@ -813,7 +882,6 @@ static int selected, confirm_delete = -1, wallpaper;
 static int first_row(void) { return selected > 15 ? selected - 15 : 0; }
 static File clip;                   /* file copiato */
 static int clip_full;
-static char text_clip[FS_SIZE];     /* testo copiato nell'editor */
 static const char *app_name(int id)
 {
     switch (id) {
@@ -848,8 +916,9 @@ static void save_settings(void)
     f->data[10] = (char)('0' + show_icons);
     f->data[11] = (char)('0' + dnd);
     f->data[12] = (char)('0' + defender_on);
-    f->data[13] = 0;
-    f->len = 13;
+    f->data[13] = (char)('0' + audio_volume / 10);
+    f->data[14] = 0;
+    f->len = 14;
     save();
 }
 
@@ -872,6 +941,7 @@ static int load_settings(void)
         dnd = f->data[11] == '1';
         defender_on = f->data[12] != '0';
     }
+    if (f->len >= 14 && f->data[13] >= '0' && f->data[13] <= ':') audio_volume = (f->data[13] - '0') * 10;
     return 1;
 }
 
@@ -1038,6 +1108,7 @@ static void key_event(KeyEvent *e)
     if (e->type >= EV_F1 && e->type <= EV_F6) { bring_front(e->type - EV_F1); return; }
     if (e->type == EV_F7) { bring_front(WEB); return; }
     if (e->type == EV_F8 && top == WEB && win[WEB].open) { web_key(EV_F8, 0); return; }
+    if (e->type == EV_TAB && top == CODE && win[CODE].open && code_suggesting()) { code_key(EV_TAB, 0); return; }
     if (e->type == EV_TAB) {
         int i;
         for (i = 0; i < APPS; i++)
@@ -1075,6 +1146,10 @@ static void key_event(KeyEvent *e)
     if (top == WEB) { web_key(e->type, e->ch); return; }
     if (top == CODE) { code_key(e->type, e->ch); return; }
     if (top == SETTINGS) { settings_key(e->type == EV_KEY && e->ch == '\n' ? -1 : e->type); return; }
+    if (top == STORE && (e->type == EV_UP || e->type == EV_DOWN || e->type == EV_LEFT || e->type == EV_RIGHT)) {     /* frecce come w s a d */
+        store_action(e->type == EV_UP ? 'w' : e->type == EV_DOWN ? 's' : e->type == EV_LEFT ? 'a' : 'd');
+        return;
+    }
     if (e->type == EV_UP || e->type == EV_DOWN) return;
     if (e->type >= EV_COPY) { if (top == NOTES && e->type <= EV_PASTE) text_action(e->type); return; }
 
@@ -1142,6 +1217,7 @@ void kernel_main(BootInfo *bi)
     paging_init();
     task_init();
     pci_scan();
+    audio_init();
     net_init();
     interrupts_init();
     for (;;) {

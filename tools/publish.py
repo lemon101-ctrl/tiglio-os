@@ -3,6 +3,7 @@
         --desc "Cosa fa|What it does" --category game --version 1 --push
 Compila i .c in .tig (i .semi restano sorgenti), aggiorna catalog.txt nella
 cartella del repository dello store e, con --push, carica tutto.
+Con --private il sorgente .c non viene copiato: nello store va solo il .tig.
 SPDX-License-Identifier: MIT"""
 import argparse
 import hashlib
@@ -29,6 +30,7 @@ def main():
     p.add_argument("--author", default="TIGLIO")
     p.add_argument("--store", default=str(DEFAULT_STORE))
     p.add_argument("--push", action="store_true")
+    p.add_argument("--private", action="store_true", help="carica solo il .tig, il sorgente resta tuo")
     a = p.parse_args()
 
     if not re.fullmatch(r"[a-z0-9-]{1,15}", a.id) or a.id == "catalog":
@@ -51,7 +53,7 @@ def main():
         kind = "tig"
         target = store / "apps" / (a.id + ".tig")
         tigc.build([str(source)], str(target))
-        if source.parent != (store / "src").resolve():
+        if not a.private and source.parent != (store / "src").resolve():
             shutil.copy(source, store / "src" / (a.id + ".c"))
     else:
         raise SystemExit("serve un file .c o .semi")

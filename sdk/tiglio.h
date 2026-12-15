@@ -43,6 +43,19 @@ static int  tg_italian(void) { return (int)tg_syscall(106, 0, 0, 0); }
 static void tg_save(const void *data, int len) { tg_syscall(104, (long long)data, len, 0); }  /* max 2047 byte */
 static int  tg_load(void *data, int max) { return (int)tg_syscall(105, (long long)data, max, 0); }
 
+/* ---------- suono (scheda HD Audio) ----------
+   Frame stereo a 16 bit, 48000 al secondo: sinistro, destro, sinistro, ...
+   tg_audio_space dice quanti frame si possono scrivere ora (-1 senza audio). */
+static int tg_audio_space(void) { return (int)tg_syscall(111, 0, 0, 0); }
+static int tg_audio_write(const short *frames, int count) { return (int)tg_syscall(110, (long long)frames, count, 0); }
+
+/* ---------- appunti, notifiche e file di musica (.tmu, comuni alle app) ---------- */
+static void tg_clipboard(const char *text, int len) { tg_syscall(112, (long long)text, len, 0); }
+static void tg_notify(const char *title, const char *text) { tg_syscall(116, (long long)title, (long long)text, 0); }
+static int  tg_music_read(const char *name, void *out, int max) { return (int)tg_syscall(113, (long long)name, (long long)out, max); }
+static int  tg_music_write(const char *name, const void *data, int len) { return (int)tg_syscall(114, (long long)name, (long long)data, len); }
+static int  tg_music_name(int index, char name[24]) { return (int)tg_syscall(115, index, (long long)name, 0); }
+
 /* Ritorna 1 se il puntatore e' sull'app; buttons: 1 sinistro, 2 destro. */
 static int tg_mouse(int *x, int *y, int *buttons)
 {

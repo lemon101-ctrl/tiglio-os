@@ -139,7 +139,7 @@ u64 interrupt_handler(u64 vector, u64 sp)
         _disable();
         for (;;) __halt();
     }
-    if (vector == 32) { ticks++; sp = task_schedule(sp); }
+    if (vector == 32) { ticks++; audio_tick(); sp = task_schedule(sp); }
     else if (vector == 33) keyboard(__inbyte(0x60));
     else if (vector == 44) mouse(__inbyte(0x60));
     if (vector >= 40) __outbyte(0xA0, 0x20);

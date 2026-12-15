@@ -64,11 +64,11 @@ static void store_action(char action)
 static void app_tile(const char *id, int x, int y)
 {
     static const char *const known[] = {"bounce", "catch", "counter", "dice", "dodge", "fireworks", "guess", "pong",
-        "reaction", "sketch", "stopwatch", "trail", "calc", "canvas", "snake", "pairs"};
+        "reaction", "sketch", "stopwatch", "trail", "calc", "canvas", "snake", "pairs", "music", "publish"};
     static const u32 tint[5] = {0xd9483b, 0x2f6fd0, 0xd97706, 0x6b4fa0, 0x0f766e};
     char initial[2];
     int i, h = 0;
-    for (i = 0; i < 16; i++)
+    for (i = 0; i < (int)(sizeof(known) / sizeof(known[0])); i++)
         if (str_eq(id, known[i])) { gfx_icon(STORE + 1 + i, x, y, 0); return; }
     for (i = 0; id[i]; i++) h += id[i];
     initial[0] = (char)(id[0] >= 'a' && id[0] <= 'z' ? id[0] - 32 : id[0]);
@@ -122,7 +122,7 @@ static void draw_store(Window *w, int x, int y)
         ui_hit(x + 10, by, 150, 34, HIT_CAT + i);
     }
     ui_button(x + 14, y + 222, 142, 30, T("Aggiorna", "Refresh"), 1, HIT_REFRESH);
-    ui_text(x + 20, y + height - 40, T("I installa, Invio apre", "I install, Enter opens"), MUTED, F_SMALL);
+    ui_text(x + 20, y + height - 40, T("Frecce, I installa, Invio apre", "Arrows, I install, Enter opens"), MUTED, F_SMALL);
 
     x += 186;
     top = y + 8;
@@ -144,12 +144,20 @@ static void draw_store(Window *w, int x, int y)
         int bw = w->w - 204;
         gfx_grad(x, top, bw, 118, 16, 0x6d28d9, 0x1e1b4b);
         gfx_round(x + bw - 190, top - 60, 190, 190, 95, 0xffffff, 18);
-        gfx_icon(CODE, x + 24, top + 31, 0);
-        ui_text(x + 100, top + 20, T("IN EVIDENZA", "FEATURED"), 0xc4b5fd, F_SMALL);
-        ui_text(x + 100, top + 40, T("Codice", "Code"), 0xffffff, F_TITLE);
-        ui_text(x + 100, top + 74, T("Impara a programmare, un livello alla volta.", "Learn to program, one level at a time."), 0xe9e5ff, F_BODY);
-        ui_button(x + bw - 130, top + 42, 106, 34, installed(CODE) ? T("Apri", "Open") : T("Ottieni", "Get"), 1,
-                  (installed(CODE) ? HIT_OPEN : HIT_GET) + CODE);
+        {
+            int k, feat = CODE;                     /* Tiglio Music, se lo Store ce l'ha */
+            for (k = 0; k < cat_count; k++)
+                if (str_eq(cat_apps[k].id, "music")) feat = SYSTEM_APPS + k;
+            if (feat == CODE) gfx_icon(CODE, x + 24, top + 31, 0);
+            else app_tile("music", x + 24, top + 31);
+            ui_text(x + 100, top + 20, T("IN EVIDENZA", "FEATURED"), 0xc4b5fd, F_SMALL);
+            ui_text(x + 100, top + 40, feat == CODE ? T("Codice", "Code") : "Tiglio Music", 0xffffff, F_TITLE);
+            ui_fit(x + 100, top + 74, feat == CODE ? T("Impara a programmare, un livello alla volta.", "Learn to program, one level at a time.")
+                                                    : T("18 canzoni ufficiali e uno studio per comporre.", "18 official songs and a studio to make music."),
+                   0xe9e5ff, F_BODY, bw - 250);
+            ui_button(x + bw - 130, top + 42, 106, 34, installed(feat) ? T("Apri", "Open") : T("Ottieni", "Get"), 1,
+                      (installed(feat) ? HIT_OPEN : HIT_GET) + feat);
+        }
         top += 128;
     }
     ui_text(x, top + 6, T(cat_it[store_cat], cat_en[store_cat]), INK, F_TITLE);
@@ -331,7 +339,7 @@ static void draw_window(int id, int active)
     } else {
         gfx_icon(STORE, x + 24, y + 20, 0);
         ui_text(x + 96, y + 18, "Tiglio OS", INK, F_HERO);
-        ui_text(x + 98, y + 64, T("Versione 0.12", "Version 0.12"), MUTED, F_BODY);
+        ui_text(x + 98, y + 64, T("Versione 0.13", "Version 0.13"), MUTED, F_BODY);
         ui_text(x + 24, y + 102, T("Un sistema operativo scritto da zero.", "An operating system written from scratch."), INK, F_BODY);
         ui_text(x + 24, y + 126, T("Open source, licenza MIT.", "Open source, MIT license."), INK, F_BODY);
         ui_text(x + 24, y + 150, T("Nessun account, nessuna raccolta di dati.", "No accounts, no data collection."), INK, F_BODY);

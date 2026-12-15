@@ -174,6 +174,18 @@ u64 task_fault(u64 sp)
     return task_schedule(sp);
 }
 
+/* Copia un testo del programma (finisce con 0) in out; -1 se non e' suo o troppo lungo. */
+static int user_text(u64 ptr, char *out, int max)
+{
+    int i;
+    for (i = 0; i < max; i++) {
+        if (!owned(ptr + i, 1)) return -1;
+        out[i] = ((const char *)ptr)[i];
+        if (!out[i]) return i;
+    }
+    return -1;
+}
+
 u64 task_syscall(u64 sp)
 {
     u64 *r = (u64 *)(sp + FRAME_AREA);
@@ -241,6 +253,35 @@ u64 task_syscall(u64 sp)
         return sp;
     }
     if (r[R_RAX] == 107) { r[R_RAX] = (u64)app_theme(); return sp; }
+    if (r[R_RAX] == 110) {              /* suono: frame stereo a 16 bit, 48 kHz */
+        r[R_RAX] = len <= 16384 && owned(ptr, len * 4) ? (u64)audio_write((const short *)ptr, (int)len) : 0;
+        return sp;
+    }
+    if (r[R_RAX] == 111) { r[R_RAX] = (u64)(long long)audio_space(); return sp; }
+    if (r[R_RAX] == 112) {              /* copia negli appunti */
+        if (len < FS_SIZE && owned(ptr, len)) app_clipboard((const char *)ptr, (int)len);
+        return sp;
+    }
+    if (r[R_RAX] >= 113 && r[R_RAX] <= 115) {   /* file di musica condivisi */
+        char name[FS_NAME];
+        u64 buf = r[R_RSI], n = r[R_RDX];
+        if (r[R_RAX] == 115) {
+            r[R_RAX] = owned(buf, FS_NAME) && app_music_name((int)ptr, name) ? (memcpy((void *)buf, name, FS_NAME), 1) : 0;
+            return sp;
+        }
+        if (user_text(ptr, name, FS_NAME) < 0 || n >= FS_SIZE || !owned(buf, n)) { r[R_RAX] = (u64)-1; return sp; }
+        r[R_RAX] = r[R_RAX] == 113 ? (u64)(long long)app_music_read(name, (u8 *)buf, (int)n)
+                                   : (u64)app_music_write(name, (const u8 *)buf, (int)n);
+        return sp;
+    }
+    if (r[R_RAX] == 116) {              /* notifica */
+        char title[40], text[100];
+        if (user_text(ptr, title, 40) >= 0 && user_text(len, text, 100) >= 0) {
+            notify(title, text);
+            audio_chime();
+        }
+        return sp;
+    }
     if (r[R_RAX] == 106) { r[R_RAX] = (u64)lang_it; return sp; }
     if (r[R_RAX] == 101) { r[R_RAX] = (u64)app_event(); return sp; }
     if (r[R_RAX] == 102) { r[R_RAX] = (u64)app_mouse(); return sp; }

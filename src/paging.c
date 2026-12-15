@@ -26,6 +26,23 @@ void paging_init(void)
     __writecr3(kernel_cr3);
 }
 
+/* Registri di una scheda sopra i 4 GB (capita nei portatili moderni): si
+   vede uno a uno il GB che li contiene, senza cache. Fino a 512 GB. */
+int paging_identity(u64 phys)
+{
+    static __declspec(align(4096)) u64 extra[2][512];
+    static int used;
+    u64 k = phys >> 30, j;
+    if (phys < 0x100000000ULL) return 1;
+    if (k >= 512) return 0;
+    if (pdpt[k]) return 1;
+    if (used == 2) return 0;
+    for (j = 0; j < 512; j++) extra[used][j] = ((k << 30) + (j << 21)) | PRESENT | WRITE | HUGE | 0x18;
+    pdpt[k] = (u64)extra[used++] | PRESENT | WRITE;
+    __writecr3(kernel_cr3);
+    return 1;
+}
+
 /* Crea lo spazio di un programma: "mem" byte a USER_BASE (con l'immagine
    all'inizio) e lo stack. Ritorna il blocco da liberare con kfree. */
 void *user_space_create(const u8 *image, u64 size, u64 mem, u64 *cr3)

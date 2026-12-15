@@ -26,6 +26,8 @@ Invoke-VBox convertfromraw "$root\build\tiglio.img" $disk --format VDI
 Invoke-VBox storageattach $vm --storagectl SATA --port 0 --device 0 --type hdd --medium $disk
 # Scheda di rete virtuale Intel, collegata alla rete del PC tramite NAT
 Invoke-VBox modifyvm $vm --nic1 nat --nictype1 82540EM
+# Scheda audio Intel HD Audio, collegata alle casse del PC
+Invoke-VBox modifyvm $vm --audio-controller hda --audio-enabled on --audio-out on
 
 # Disco dati: creato una volta sola e mai cancellato dalle ricompilazioni
 $data = "$root\build\data.vdi"

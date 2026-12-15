@@ -3,7 +3,7 @@
 #include "tiglio.h"
 
 #define TEXT_COLS 34
-#define EDIT_ROWS 14
+#define EDIT_ROWS 13            /* sotto resta la riga di aiuto */
 #define OUT_ROWS  4
 #define RIGHT     436           /* dove inizia la colonna dell'editor */
 #define MAX_PAGES 40
@@ -212,6 +212,65 @@ void code_finished(void)
 
 /* ---------- editor ---------- */
 
+/* Parole del linguaggio Semi, con un aiuto breve: servono ai suggerimenti. */
+static const struct { const char *word, *it, *en; } words[] = {
+    {"scrivi", "scrivi \"testo\" o un numero", "print \"text\" or a number"},
+    {"mostra", "mostra il valore di una variabile", "show the value of a variable"},
+    {"ripeti", "ripeti N ... fine: ripete N volte", "repeat N ... end: repeats N times"},
+    {"se", "se a < b ... fine: solo se e' vero", "if a < b ... end: only when true"},
+    {"fine", "chiude ripeti, se e sempre", "closes repeat, if and forever"},
+    {"sempre", "sempre ... fine: ripete per sempre", "forever ... end: repeats forever"},
+    {"tasto", "tasto k: k = ultimo tasto premuto", "key k: k = last key pressed"},
+    {"caso", "caso n 6: numero a caso da 0 a 5", "random n 6: random number 0 to 5"},
+    {"guarda", "guarda c x y: colore del punto", "look c x y: colour of a point"},
+    {"aspetta", "aspetta 10: pausa in centesimi", "wait 10: pause in hundredths"},
+    {"numero", "numero n 5: crea una variabile", "number n 5: makes a variable"},
+    {"esci", "esci: ferma il programma", "quit: stops the program"},
+    {"colore", "colore 3: sceglie il colore (0-15)", "color 3: picks the colour (0-15)"},
+    {"punto", "punto x y: disegna un punto", "point x y: draws a point"},
+    {"rettangolo", "rettangolo x y l a: disegna", "rect x y w h: draws a box"},
+    {"pulisci", "pulisci: svuota lo schermo", "clear: empties the screen"},
+    {"repeat", "repeat N ... end", "repeat N ... end"}, {"print", "print \"text\"", "print \"text\""},
+    {"forever", "forever ... end", "forever ... end"}, {"wait", "wait 10", "wait 10"},
+    {"color", "color 3", "color 3"}, {"point", "point x y", "point x y"}, {"rect", "rect x y w h", "rect x y w h"},
+    {"clear", "clear", "clear"}, {"number", "number n 5", "number n 5"}, {"random", "random n 6", "random n 6"},
+    {"key", "key k", "key k"}, {"look", "look c x y", "look c x y"}, {"show", "show n", "show n"},
+    {"if", "if a < b ... end", "if a < b ... end"}, {"end", "end", "end"}, {"quit", "quit", "quit"},
+};
+#define WORDS ((int)(sizeof(words) / sizeof(words[0])))
+static int suggest[4], suggest_count, suggest_pick;
+static int line_start(int at);
+
+static int is_letter(char c) { return (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || c == '_'; }
+
+static int word_start(void)
+{
+    int at = cursor;
+    while (at > 0 && is_letter(src[at - 1])) at--;
+    return at;
+}
+
+static int in_string(int at)
+{
+    int i = line_start(at), q = 0;
+    for (; i < at; i++) if (src[i] == '"') q = !q;
+    return q;
+}
+
+static void find_suggestions(void)
+{
+    int start = word_start(), n = cursor - start, i, k;
+    suggest_count = 0;
+    suggest_pick = 0;
+    if (n < 1 || in_string(cursor) || is_letter(src[cursor])) return;
+    for (i = 0; i < WORDS && suggest_count < 4; i++) {
+        for (k = 0; k < n && words[i].word[k] == src[start + k]; k++) ;
+        if (k == n && words[i].word[n]) suggest[suggest_count++] = i;
+    }
+}
+
+int code_suggesting(void) { return page >= 0 && suggest_count > 0; }
+
 static int line_start(int at)
 {
     while (at > 0 && src[at - 1] != '\n') at--;
@@ -237,6 +296,29 @@ static void follow(void)
     int l = line_of(cursor);
     if (l < scroll) scroll = l;
     if (l >= scroll + EDIT_ROWS) scroll = l - EDIT_ROWS + 1;
+}
+
+static void insert(char c);
+static void accept_suggestion(void)
+{
+    const char *w = words[suggest[suggest_pick]].word;
+    int i = cursor - word_start();
+    for (; w[i]; i++) insert(w[i]);
+    insert(' ');
+    suggest_count = 0;
+}
+
+/* A capo: stesso rientro della riga sopra, due spazi in piu' dopo ripeti, se, sempre. */
+static int opens_block(int start)
+{
+    static const char *const openers[] = {"ripeti", "se", "sempre", "repeat", "if", "forever"};
+    int i, k;
+    while (src[start] == ' ') start++;
+    for (i = 0; i < 6; i++) {
+        for (k = 0; openers[i][k] && src[start + k] == openers[i][k]; k++) ;
+        if (!openers[i][k] && !is_letter(src[start + k])) return 1;
+    }
+    return 0;
 }
 
 static void insert(char c)
@@ -288,12 +370,37 @@ void code_key(int type, char c)
     else if (type == EV_RIGHT) { if (cursor < len) cursor++; }
     else if (type == EV_UP) move_line(-1);
     else if (type == EV_DOWN) move_line(1);
+    else if (type == EV_TAB) { if (suggest_count) accept_suggestion(); }
     else if (type == EV_KEY) {
-        if (c == '\b') erase();
-        else if (c == '\n' || c >= ' ') insert(c);
+        if (c == '\b') {
+            /* "fine" scritto da solo torna indietro di un livello */
+            erase();
+        } else if (c == '\n') {
+            int start = line_start(cursor), indent = 0;
+            while (src[start + indent] == ' ') indent++;
+            if (opens_block(start)) indent += 2;
+            insert('\n');
+            while (indent-- > 0) insert(' ');
+        } else if (c >= ' ') {
+            insert(c);
+            if (c == 'e' && cursor >= 4) {      /* "fine"/"end" all'inizio riga: rientro in meno */
+                int start = line_start(cursor), sp = 0;
+                while (src[start + sp] == ' ') sp++;
+                if (sp >= 2 && ((cursor - start - sp == 4 && src[cursor - 4] == 'f' && src[cursor - 3] == 'i' && src[cursor - 2] == 'n') ||
+                                (cursor - start - sp == 3 && src[cursor - 3] == 'e' && src[cursor - 2] == 'n' && src[cursor - 1] == 'd'))) {
+                    int i;
+                    for (i = start; i < len - 1; i++) src[i] = src[i + 2];
+                    len -= 2;
+                    cursor -= 2;
+                }
+            }
+        }
         verdict = "";
         checking = 0;
     } else return;
+    find_suggestions();
+    if (type != EV_KEY) suggest_count = type == EV_TAB ? 0 : suggest_count;
+    if (type == EV_LEFT || type == EV_RIGHT || type == EV_UP || type == EV_DOWN) suggest_count = 0;
     follow();
 }
 
@@ -366,20 +473,80 @@ void code_draw(int x, int y, const u8 *screen, const u32 *palette)
     }
 
     /* l'editor */
-    gfx_round(ex, y + 8, 506, EDIT_ROWS * ROW_H + 24, 14, 0x161a22, 255);
-    ui_hit(ex, y + 8, 506, EDIT_ROWS * ROW_H + 24, C_EDITOR);
+    gfx_round(ex, y + 8, 506, 290, 14, 0x161a22, 255);
+    gfx_rect(ex, y + 22 + EDIT_ROWS * ROW_H + 2, 506, 1, 0x2a3040);
+    ui_hit(ex, y + 8, 506, 290, C_EDITOR);
     for (i = 0; i < EDIT_ROWS; i++) {
         str_num(num, scroll + i + 1, 1);
         ui_text(ex + 34 - ui_width(num, F_MONO), y + 22 + i * ROW_H, num, 0x4b5366, F_MONO);
     }
-    for (i = 0, row = 0, col = 0; i <= len; i++) {
-        if (row >= scroll && row < scroll + EDIT_ROWS && col < TEXT_COLS + 14) {
-            int cx = ex + 48 + col * cw, cy = y + 22 + (row - scroll) * ROW_H;
-            if (i == cursor) gfx_rect(cx, cy, 2, 17, 0x4ade80);
-            if (src[i] && src[i] != '\n') ui_char(cx, cy, src[i], 0xdbe2ee, F_MONO);
+    {
+        int quote = 0, comment = 0, word_end = -1, cur_x = 0, cur_y = 0;
+        u32 word_color = 0xdbe2ee;
+        gfx_rect(ex + 40, y + 20 + (line_of(cursor) - scroll) * ROW_H, 460, ROW_H, 0x1f2430);
+        for (i = 0, row = 0, col = 0; i <= len; i++) {
+            u32 color = 0xdbe2ee;
+            char ch = src[i];
+            if (ch == '\n') { quote = comment = 0; word_end = -1; }
+            if (!quote && ch == '#') comment = 1;
+            if (comment) color = 0x6b7280;
+            else if (ch == '"' || quote) color = 0x86efac;
+            else if (ch >= '0' && ch <= '9' && (i == 0 || !is_letter(src[i - 1]))) color = 0xfdba74;
+            else if (is_letter(ch)) {
+                if (i > word_end) {                     /* inizio di una parola: e' una parola chiave? */
+                    char w[16];
+                    int k = 0, j;
+                    while (is_letter(src[i + k]) && k < 15) { w[k] = src[i + k]; k++; }
+                    w[k] = 0;
+                    word_end = i + k - 1;
+                    word_color = 0xdbe2ee;
+                    for (j = 0; j < WORDS; j++)
+                        if (str_eq(w, words[j].word)) {
+                            word_color = str_eq(semi_canon(w), "fine") || str_eq(semi_canon(w), "ripeti") ||
+                                         str_eq(semi_canon(w), "se") || str_eq(semi_canon(w), "sempre") ? 0xc4b5fd : 0x67e8f9;
+                            break;
+                        }
+                }
+                color = word_color;
+            } else if (ch == '<' || ch == '>' || ch == '=' || ch == '+' || ch == '-' || ch == '*' || ch == '/') color = 0xf9a8d4;
+            if (!comment && ch == '"') quote = !quote;
+            if (row >= scroll && row < scroll + EDIT_ROWS && col < TEXT_COLS + 14) {
+                int cx = ex + 48 + col * cw, cy = y + 22 + (row - scroll) * ROW_H;
+                if (i == cursor) { gfx_rect(cx, cy, 2, 17, 0x4ade80); cur_x = cx; cur_y = cy; }
+                if (ch && ch != '\n') ui_char(cx, cy, ch, color, F_MONO);
+            }
+            if (ch == '\n') { row++; col = 0; }
+            else col++;
         }
-        if (src[i] == '\n') { row++; col = 0; }
-        else col++;
+        /* suggerimenti sotto il cursore */
+        if (suggest_count && cur_y) {
+            int bw = 300, by = cur_y + 20 + suggest_count * 22 + 8 > y + 22 + EDIT_ROWS * ROW_H ? cur_y - 6 - suggest_count * 22 - 8 : cur_y + 20;
+            int bx = cur_x - (cursor - word_start()) * cw;
+            if (bx + bw > ex + 500) bx = ex + 500 - bw;
+            gfx_shadow(bx, by + 4, bw, suggest_count * 22 + 8, 10, 14, 90);
+            gfx_round(bx, by, bw, suggest_count * 22 + 8, 10, 0x262c3a, 255);
+            for (i = 0; i < suggest_count; i++) {
+                int sy = by + 4 + i * 22;
+                if (i == suggest_pick) gfx_round(bx + 4, sy, bw - 8, 22, 6, 0x3b3f6b, 255);
+                ui_text(bx + 12, sy + 2, words[suggest[i]].word, 0xffffff, F_MONO);
+                ui_fit(bx + 110, sy + 4, T(words[suggest[i]].it, words[suggest[i]].en), 0x9aa3b5, F_SMALL, bw - 120);
+            }
+        }
+    }
+
+    /* aiuto sul comando della riga del cursore */
+    {
+        int start = line_start(cursor), k = 0;
+        char w[16];
+        while (src[start] == ' ') start++;
+        while (is_letter(src[start + k]) && k < 15) { w[k] = src[start + k]; k++; }
+        w[k] = 0;
+        for (i = 0; i < WORDS; i++)
+            if (k && str_eq(w, words[i].word)) {
+                ui_fit(ex + 14, y + 22 + EDIT_ROWS * ROW_H + 6, T(words[i].it, words[i].en), 0x9aa3b5, F_SMALL, 300);
+                break;
+            }
+        if (suggest_count) ui_text(ex + 400, y + 22 + EDIT_ROWS * ROW_H + 6, T("Tab completa", "Tab completes"), 0x6ee7b7, F_SMALL);
     }
 
     /* schermo di prova e risultato */

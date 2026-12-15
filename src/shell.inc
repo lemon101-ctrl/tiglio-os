@@ -23,6 +23,7 @@ void notify(const char *title, const char *text)
     str_copy(notices[notice_count].text, text, sizeof(notices[0].text));
     notices[notice_count].at = ticks ? ticks : 1;
     notice_count++;
+    if (!dnd) audio_chime();
     unread++;
 }
 
@@ -344,9 +345,15 @@ static int settings_row(int s, int i, const char **label, const char **value)
             str_copy(text[1] + str_len(text[1]), " MB", 4);
             *label = "RAM"; *value = text[1];
             break;
-        case 5: *label = T("Versione", "Version"); *value = "Tiglio OS 0.12"; break;
+        case 5: *label = T("Versione", "Version"); *value = "Tiglio OS 0.13"; break;
+        case 6:
+            str_num(text[2], audio_volume, 1);
+            str_copy(text[2] + str_len(text[2]), "%", 2);
+            *label = T("Volume", "Volume"); *value = audio_ready() ? text[2] : T("nessun audio", "no audio");
+            break;
+        case 7: *label = T("Suono di prova", "Test sound"); *value = T("Suona", "Play"); break;
         }
-        return 6;
+        return 8;
     }
     if (s == 2) {
         switch (i) {
@@ -362,8 +369,9 @@ static int settings_row(int s, int i, const char **label, const char **value)
         case 1: wifi_text(text[3]); *label = text[3]; break;
         case 2: bluetooth_text(text[0]); *label = text[0]; break;
         case 3: *label = disk_text(); break;
+        case 4: audio_text(text[1]); *label = text[1]; break;
         }
-        return 4;
+        return 5;
     }
     switch (i) {
     case 0: *label = T("Blocca lo schermo", "Lock screen"); break;
@@ -387,6 +395,8 @@ static void settings_click(int s, int i)
         if (i == 0) { lang_it = !lang_it; create_guide(); }
         else if (i == 1) layout_it = !layout_it;
         else if (i == 2) dnd = !dnd;
+        else if (i == 6) { audio_volume = audio_volume >= 100 ? 0 : audio_volume + 10; audio_chime(); }
+        else if (i == 7) { audio_chime(); return; }
         else return;
     } else if (s == 2) {
         if (i == 0) {
@@ -429,7 +439,7 @@ static void settings_draw(Window *w, int x, int y)
     n = settings_row(settings_section, 0, &label, &value);
     gfx_round(cx - 4, y + 62, cw, n * 50 + 8, 14, SOFT, 255);
     for (i = 0; i < n; i++) {
-        int ry = y + 66 + i * 50, action = settings_section != 3 && !(settings_section == 1 && i >= 3) &&
+        int ry = y + 66 + i * 50, action = settings_section != 3 && !(settings_section == 1 && i >= 3 && i <= 5) &&
                                            !(settings_section == 2 && i == 2);
         settings_row(settings_section, i, &label, &value);
         if (action && settings_sel == i) gfx_round(cx, ry, cw - 8, 46, 10, RULE, 255);
