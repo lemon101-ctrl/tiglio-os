@@ -1,0 +1,29 @@
+# Third-party parts
+
+Everything else in this repository is Tiglio OS code under the MIT license.
+
+| Part | Where | Author | License |
+|---|---|---|---|
+| BearSSL 0.6, TLS library | `third_party/bearssl` | Thomas Pornin, https://bearssl.org | MIT, see `third_party/bearssl/LICENSE.txt` |
+| Root certificates, Mozilla set as converted by the curl project | `third_party/cacert.pem` | Mozilla, https://curl.se/docs/caextract.html | MPL 2.0 |
+
+BearSSL's `src` and `inc` folders are unmodified. `third_party/bearssl/compat` is ours.
+
+Certificates expire and get revoked: replace `cacert.pem` with a fresh copy from time to
+time. Tiglio does not check revocation.
+
+## Image decoder
+
+| Part | Where | Author | License |
+|---|---|---|---|
+| stb_image 2.34, PNG/JPEG/GIF | `third_party/stb` | Sean Barrett and contributors, https://github.com/nothings/stb | public domain (or MIT), text at the end of the file |
+
+Unmodified.
+
+## Fonts (third_party/fonts)
+
+- Noto Sans (Regular, Bold), Copyright 2022 The Noto Project Authors, SIL Open Font License 1.1 ([OFL.txt](third_party/fonts/OFL.txt))
+- DejaVu Sans Mono, Bitstream Vera license; DejaVu changes are public domain ([LICENSE-DejaVu.txt](third_party/fonts/LICENSE-DejaVu.txt))
+
+`tools/art2c.py` turns them into the bitmaps built into the system. The icons and the
+pointer are drawn by that script and are part of Tiglio OS (MIT).

@@ -9,7 +9,7 @@
 #define FRAME_QWORDS 22            /* 15 registri, vettore, errore, 5 di iretq */
 
 /* posizioni nel frame salvato da isr.asm */
-enum { R_RSI = 10, R_RDI = 9, R_RAX = 14, R_VECTOR = 15, R_RIP = 17, R_CS = 18 };
+enum { R_R8 = 7, R_RCX = 12, R_RDX = 11, R_RSI = 10, R_RDI = 9, R_RAX = 14, R_VECTOR = 15, R_RIP = 17, R_CS = 18 };
 
 Task tasks[MAX_TASKS];
 static int current;
@@ -19,6 +19,8 @@ static int started;
 #define MESSAGES 16
 static char messages[MESSAGES][64];
 static volatile u32 msg_head, msg_tail;
+
+static int queue_full(void) { return (msg_head + 1) % MESSAGES == msg_tail; }
 
 static void post(const char *text)
 {
@@ -91,6 +93,7 @@ static int create(const char *name, u64 rip, u64 rsp, u64 cs, u64 ss,
     tasks[id].sp = (u64)area;
     tasks[id].ticks = 0;
     tasks[id].work = 0;
+    tasks[id].wake = 0;
     str_copy(tasks[id].name, name, sizeof(tasks[id].name));
     tasks[id].used = TASK_RUNNING;
     _enable();
@@ -103,16 +106,25 @@ int task_create(const char *name, void (*entry)(void))
     return create(name, (u64)entry, 0, 0x08, 0x10, 0, kernel_cr3);
 }
 
-/* Programma in ring 3, con il codice copiato nella sua memoria. */
-int task_exec(const char *name, const u8 *code, u64 size)
+/* Programma in ring 3, con l'immagine copiata nella sua memoria. */
+int task_exec(const char *name, const u8 *image, u64 size, u64 mem, u64 entry)
 {
     u64 cr3;
     int id;
-    void *mem = user_space_create(code, size, &cr3);
-    if (!mem) return -1;
-    id = create(name, USER_BASE, USER_BASE + 2 * 4096 - 8, 0x23, 0x1B, mem, cr3);
-    if (id < 0) kfree(mem);
+    void *space = user_space_create(image, size, mem, &cr3);
+    if (!space) return -1;
+    id = create(name, USER_BASE + entry, USER_STACK + USER_STACK_SIZE - 40, 0x23, 0x1B, space, cr3);
+    if (id < 0) kfree(space);
+    else tasks[id].mem = mem;
     return id;
+}
+
+/* Il puntatore di un programma sta tutto nella sua memoria? */
+static int owned(u64 ptr, u64 len)
+{
+    if (len > 0x800000) return 0;
+    if (ptr >= USER_BASE && ptr + len <= USER_BASE + tasks[current].mem) return 1;
+    return ptr >= USER_STACK && ptr + len <= USER_STACK + USER_STACK_SIZE;
 }
 
 static void release(int id)
@@ -141,12 +153,12 @@ void task_reap(void)
         if (tasks[id].used == TASK_DEAD) release(id);
 }
 
-static void end_current(const char *why, u64 number)
+static void end_current(const char *why, u64 number, int show)
 {
     char out[64], num[24];
     str_copy(out, tasks[current].name, 12);
     str_copy(out + str_len(out), why, 40);
-    if (number) {
+    if (show) {
         str_num(num, number, 1);
         str_copy(out + str_len(out), num, 8);
     }
@@ -158,7 +170,7 @@ static void end_current(const char *why, u64 number)
 u64 task_fault(u64 sp)
 {
     u64 *r = (u64 *)(sp + FRAME_AREA);
-    end_current(" fermato: eccezione CPU ", r[R_VECTOR]);
+    end_current(T(" fermato: eccezione CPU ", " stopped: CPU exception "), r[R_VECTOR], 1);
     return task_schedule(sp);
 }
 
@@ -169,15 +181,83 @@ u64 task_syscall(u64 sp)
 
     if (!tasks[current].user_mem) return sp;
     if (r[R_RAX] == 0) {
-        end_current(" ha finito", 0);
+        app_show();
+        end_current(T(" ha finito", " finished"), 0, 0);
         return task_schedule(sp);
+    }
+    if ((r[R_RAX] == 1 || r[R_RAX] == 2) && queue_full()) {
+        r[R_RIP] -= 2;                  /* ripete int 80h al prossimo turno */
+        return task_schedule(sp);
+    }
+    if (r[R_RAX] == 2) {                /* stampa un numero */
+        char num[24];
+        long long v = (long long)r[R_RDI];
+        if (v < 0) { num[0] = '-'; str_num(num + 1, 0 - (u64)v, 1); }
+        else str_num(num, (u64)v, 1);
+        post(num);
+        return sp;
+    }
+    if (r[R_RAX] == 4) {                /* tasto */
+        app_show();
+        r[R_RAX] = (u64)app_key();
+        return sp;
+    }
+    if (r[R_RAX] == 5) {                /* attesa in centesimi di secondo */
+        Task *t = &tasks[current];
+        if (!t->wake) {
+            app_show();
+            t->wake = ticks + (ptr > 6000 ? 6000 : ptr) + 1;
+        }
+        if (ticks < t->wake) {
+            r[R_RIP] -= 2;              /* ripete int 80h e intanto cede la CPU */
+            return task_schedule(sp);
+        }
+        t->wake = 0;
+        return sp;
+    }
+    if (r[R_RAX] == 6) {                /* numero a caso da 0 a n-1 */
+        static u64 state;
+        state = (state + ticks + 1) * 6364136223846793005ULL;
+        r[R_RAX] = ptr ? (state >> 33) % ptr : 0;
+        return sp;
+    }
+    if (r[R_RAX] == 7) {                /* colore di un punto */
+        r[R_RAX] = (u64)app_pixel(r[R_RDI], r[R_RSI]);
+        return sp;
+    }
+    if (r[R_RAX] == 8) {                /* numero sullo schermo */
+        long long color = (long long)r[R_R8];
+        if (color >= 1 && color <= 6) app_number(r[R_RDI], r[R_RSI], r[R_RDX], (int)color - 1);
+        return sp;
+    }
+    if (r[R_RAX] == 3) {                /* rettangolo sul disegno */
+        long long color = (long long)r[R_R8];
+        if (color >= 1 && color <= 6)
+            app_rect(r[R_RDI], r[R_RSI], r[R_RDX], r[R_RCX], (int)color - 1);
+        return sp;
+    }
+    if (r[R_RAX] == 100) {              /* mostra lo schermo del programma */
+        if (owned(ptr, APP_W * APP_H * 4)) app_present((const u32 *)ptr);
+        return sp;
+    }
+    if (r[R_RAX] == 106) { r[R_RAX] = (u64)lang_it; return sp; }
+    if (r[R_RAX] == 101) { r[R_RAX] = (u64)app_event(); return sp; }
+    if (r[R_RAX] == 102) { r[R_RAX] = (u64)app_mouse(); return sp; }
+    if (r[R_RAX] == 103) { r[R_RAX] = ticks; return sp; }
+    if (r[R_RAX] == 104) {              /* salva i dati del programma */
+        if (len < FS_SIZE && owned(ptr, len)) app_save(tasks[current].name, (const u8 *)ptr, (int)len);
+        return sp;
+    }
+    if (r[R_RAX] == 105) {
+        r[R_RAX] = len < FS_SIZE && owned(ptr, len) ? (u64)app_restore(tasks[current].name, (u8 *)ptr, (int)len) : 0;
+        return sp;
     }
     if (r[R_RAX] == 1) {
         char text[61];
         u64 i;
         /* il puntatore deve stare tutto nelle pagine del programma */
-        if (len > 60 || ptr < USER_BASE || ptr > USER_BASE + 2 * 4096 - len) {
-            post("Kernel: richiesta di stampa rifiutata");
+        if (len > 60 || !owned(ptr, len)) {
+            post(T("Kernel: richiesta di stampa rifiutata", "Kernel: print request refused"));
             r[R_RAX] = (u64)-1;
             return sp;
         }

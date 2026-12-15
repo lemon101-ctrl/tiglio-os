@@ -1,40 +1,27 @@
-/* Grafica con doppio buffer e font 5x7. SPDX-License-Identifier: MIT */
+/* Motore grafico: doppio buffer, trasparenze, angoli tondi, ombre morbide,
+   testo sfumato e zone cliccabili. Solo numeri interi.
+   SPDX-License-Identifier: MIT */
 #include "tiglio.h"
 
 #define MAX_PIXELS (1280 * 800)
+#define MAX_HITS 400
 
-static u32 back[MAX_PIXELS];
+static u32 back[MAX_PIXELS], wall[MAX_PIXELS];
 static u32 *front;
-static int pitch, swap_rb;
+static int pitch, swap_rb, wall_theme = -1;
+static int cx0, cy0, cx1, cy1;          /* ritaglio */
 int screen_w, screen_h;
 
-/* caratteri ASCII 32..126, 7 righe di 5 bit */
-static const u8 font[95][7] = {
- {0,0,0,0,0,0,0},{4,4,4,4,4,0,4},{10,10,0,0,0,0,0},{10,31,10,10,10,31,10},
- {4,15,20,14,5,30,4},{24,25,2,4,8,19,3},{12,18,20,8,21,18,13},{4,4,0,0,0,0,0},
- {2,4,8,8,8,4,2},{8,4,2,2,2,4,8},{0,4,21,14,21,4,0},{0,4,4,31,4,4,0},
- {0,0,0,0,12,4,8},{0,0,0,31,0,0,0},{0,0,0,0,0,12,12},{0,1,2,4,8,16,0},
- {14,17,19,21,25,17,14},{4,12,4,4,4,4,14},{14,17,1,2,4,8,31},{31,2,4,2,1,17,14},
- {2,6,10,18,31,2,2},{31,16,30,1,1,17,14},{6,8,16,30,17,17,14},{31,1,2,4,8,8,8},
- {14,17,17,14,17,17,14},{14,17,17,15,1,2,12},{0,12,12,0,12,12,0},{0,12,12,0,12,4,8},
- {2,4,8,16,8,4,2},{0,0,31,0,31,0,0},{8,4,2,1,2,4,8},{14,17,1,2,4,0,4},
- {14,17,1,13,21,21,14},{14,17,17,31,17,17,17},{30,17,17,30,17,17,30},{14,17,16,16,16,17,14},
- {28,18,17,17,17,18,28},{31,16,16,30,16,16,31},{31,16,16,30,16,16,16},{14,17,16,23,17,17,15},
- {17,17,17,31,17,17,17},{14,4,4,4,4,4,14},{7,2,2,2,2,18,12},{17,18,20,24,20,18,17},
- {16,16,16,16,16,16,31},{17,27,21,21,17,17,17},{17,17,25,21,19,17,17},{14,17,17,17,17,17,14},
- {30,17,17,30,16,16,16},{14,17,17,17,21,18,13},{30,17,17,30,20,18,17},{15,16,16,14,1,1,30},
- {31,4,4,4,4,4,4},{17,17,17,17,17,17,14},{17,17,17,17,17,10,4},{17,17,17,21,21,21,10},
- {17,17,10,4,10,17,17},{17,17,17,10,4,4,4},{31,1,2,4,8,16,31},{14,8,8,8,8,8,14},
- {0,16,8,4,2,1,0},{14,2,2,2,2,2,14},{4,10,17,0,0,0,0},{0,0,0,0,0,0,31},
- {8,4,0,0,0,0,0},{0,0,14,1,15,17,15},{16,16,22,25,17,17,30},{0,0,14,16,16,17,14},
- {1,1,13,19,17,17,15},{0,0,14,17,31,16,14},{6,9,8,28,8,8,8},{0,15,17,17,15,1,14},
- {16,16,22,25,17,17,17},{4,0,12,4,4,4,14},{2,0,6,2,2,18,12},{16,16,18,20,24,20,18},
- {12,4,4,4,4,4,14},{0,0,26,21,21,17,17},{0,0,22,25,17,17,17},{0,0,14,17,17,17,14},
- {0,0,30,17,30,16,16},{0,0,13,19,15,1,1},{0,0,22,25,16,16,16},{0,0,14,16,14,1,30},
- {8,8,28,8,8,9,6},{0,0,17,17,17,19,13},{0,0,17,17,17,10,4},{0,0,17,17,21,21,10},
- {0,0,17,10,4,10,17},{0,0,17,17,15,1,14},{0,0,31,2,4,8,31},{2,4,4,8,4,4,2},
- {4,4,4,4,4,4,4},{8,4,4,2,4,4,8},{0,0,8,21,2,0,0}
-};
+void gfx_clip_off(void) { cx0 = cy0 = 0; cx1 = screen_w; cy1 = screen_h; }
+
+void gfx_clip(int x, int y, int w, int h)
+{
+    gfx_clip_off();
+    if (x > cx0) cx0 = x;
+    if (y > cy0) cy0 = y;
+    if (x + w < cx1) cx1 = x + w;
+    if (y + h < cy1) cy1 = y + h;
+}
 
 void gfx_init(BootInfo *bi)
 {
@@ -43,43 +30,291 @@ void gfx_init(BootInfo *bi)
     swap_rb = bi->rgb;
     screen_w = bi->width > 1280 ? 1280 : bi->width;
     screen_h = bi->height > 800 ? 800 : bi->height;
+    gfx_clip_off();
+}
+
+static u32 mix(u32 d, u32 c, int a)     /* a da 0 a 255 */
+{
+    u32 k = (u32)(a + (a >> 7)), n = 256 - k;
+    return ((((c & 0xff00ff) * k + (d & 0xff00ff) * n) >> 8) & 0xff00ff) |
+           ((((c & 0x00ff00) * k + (d & 0x00ff00) * n) >> 8) & 0x00ff00);
+}
+
+static void dot(int x, int y, u32 color, int a)
+{
+    u32 *p;
+    if (x < cx0 || y < cy0 || x >= cx1 || y >= cy1 || a <= 0) return;
+    p = back + y * screen_w + x;
+    *p = a >= 255 ? color : mix(*p, color, a);
+}
+
+static void span(int x, int y, int w, u32 color, int a)
+{
+    u32 *p;
+    int i;
+    if (y < cy0 || y >= cy1) return;
+    if (x < cx0) { w -= cx0 - x; x = cx0; }
+    if (x + w > cx1) w = cx1 - x;
+    p = back + y * screen_w + x;
+    if (a >= 255) for (i = 0; i < w; i++) p[i] = color;
+    else for (i = 0; i < w; i++) p[i] = mix(p[i], color, a);
 }
 
 void gfx_rect(int x, int y, int w, int h, u32 color)
 {
+    int j;
+    for (j = 0; j < h; j++) span(x, y + j, w, color, 255);
+}
+
+static u32 isqrt(u32 v)
+{
+    u32 r = 0, bit = 1u << 30;
+    while (bit > v) bit >>= 2;
+    while (bit) {
+        if (v >= r + bit) { v -= r + bit; r = (r >> 1) + bit; }
+        else r >>= 1;
+        bit >>= 2;
+    }
+    return r;
+}
+
+/* Rettangolo con angoli tondi, sfumatura verticale e trasparenza. */
+static void round_fill(int x, int y, int w, int h, int r, u32 top, u32 bottom, int a)
+{
     int i, j;
-    if (x < 0) { w += x; x = 0; }
-    if (y < 0) { h += y; y = 0; }
-    if (x + w > screen_w) w = screen_w - x;
-    if (y + h > screen_h) h = screen_h - y;
+    if (w <= 0 || h <= 0) return;
+    if (r > w / 2) r = w / 2;
+    if (r > h / 2) r = h / 2;
     for (j = 0; j < h; j++) {
-        u32 *row = back + (y + j) * screen_w + x;
-        for (i = 0; i < w; i++) row[i] = color;
+        u32 color = top == bottom ? top : mix(top, bottom, h > 1 ? j * 255 / (h - 1) : 0);
+        int edge = j < r ? r - j : j >= h - r ? j - (h - r) + 1 : 0;
+        if (!edge) { span(x, y + j, w, color, a); continue; }
+        span(x + r, y + j, w - 2 * r, color, a);
+        for (i = 0; i < r; i++) {
+            int dx = (r - i) * 256 - 128, dy = edge * 256 - 128;
+            int cover = r * 256 - (int)isqrt((u32)(dx * dx + dy * dy)) + 128;
+            if (cover <= 0) continue;
+            if (cover > 256) cover = 256;
+            dot(x + i, y + j, color, a * cover >> 8);
+            dot(x + w - 1 - i, y + j, color, a * cover >> 8);
+        }
     }
 }
 
-void gfx_char(int x, int y, char c, u32 color, int scale)
+void gfx_round(int x, int y, int w, int h, int r, u32 color, int a) { round_fill(x, y, w, h, r, color, color, a); }
+void gfx_grad(int x, int y, int w, int h, int r, u32 top, u32 bottom) { round_fill(x, y, w, h, r, top, bottom, 255); }
+
+/* Ombra sfocata attorno a un rettangolo tondo. */
+void gfx_shadow(int x, int y, int w, int h, int r, int spread, int strength)
 {
-    int row, col;
-    if (c < 32 || c > 126) c = '?';
-    for (row = 0; row < 7; row++)
-        for (col = 0; col < 5; col++)
-            if (font[c - 32][row] & (16 >> col))
-                gfx_rect(x + col * scale, y + row * scale, scale, scale, color);
+    int i, j;
+    for (j = -spread; j < h + spread; j++) {
+        int inner = j >= r && j < h - r;
+        int dy = j < r ? r - j : j >= h - r ? j - (h - r - 1) : 0;
+        for (i = -spread; i < w + spread; i++) {
+            int dx, d, k;
+            if (inner && i == r) i = w - r;             /* l'interno e' coperto */
+            dx = i < r ? r - i : i >= w - r ? i - (w - r - 1) : 0;
+            d = (int)isqrt((u32)(dx * dx + dy * dy)) - r;
+            if (d >= spread) continue;
+            k = d < 0 ? 256 : (spread - d) * 256 / spread;
+            dot(x + i, y + j, 0, strength * ((k * k) >> 8) >> 8);
+        }
+    }
 }
 
-void gfx_text(int x, int y, const char *s, u32 color, int scale)
+/* ---------- testo ---------- */
+
+static const Glyph *glyph_of(const Font *f, char c)
 {
-    for (; *s; s++, x += 6 * scale) gfx_char(x, y, *s, color, scale);
+    u8 u = (u8)c;
+    return &f->glyphs[u < 32 ? '?' - 32 : u - 32];
 }
+
+int ui_char_width(char c, int font) { return glyph_of(&fonts[font], c)->advance; }
+int ui_height(int font) { return fonts[font].line; }
+
+int ui_width(const char *s, int font)
+{
+    int n = 0;
+    for (; *s; s++) n += ui_char_width(*s, font);
+    return n;
+}
+
+int ui_char(int x, int y, char c, u32 color, int font)
+{
+    const Font *f = &fonts[font];
+    const Glyph *g = glyph_of(f, c);
+    const u8 *p = f->pixels + g->offset;
+    int i, j;
+    for (j = 0; j < g->h; j++)
+        for (i = 0; i < g->w; i++)
+            dot(x + g->x + i, y + g->y + j, color, p[j * g->w + i]);
+    return g->advance;
+}
+
+int ui_text(int x, int y, const char *s, u32 color, int font)
+{
+    int from = x;
+    for (; *s; s++) x += ui_char(x, y, *s, color, font);
+    return x - from;
+}
+
+/* Testo tagliato con i puntini se piu' largo di "max". */
+void ui_fit(int x, int y, const char *s, u32 color, int font, int max)
+{
+    int from = x, dots = 3 * ui_char_width('.', font);
+    if (ui_width(s, font) <= max) { ui_text(x, y, s, color, font); return; }
+    for (; *s && x - from + ui_char_width(*s, font) + dots <= max; s++) x += ui_char(x, y, *s, color, font);
+    ui_text(x, y, "...", color, font);
+}
+
+void ui_center(int x, int y, int w, const char *s, u32 color, int font)
+{
+    ui_text(x + (w - ui_width(s, font)) / 2, y, s, color, font);
+}
+
+/* ---------- immagini ---------- */
+
+static const int icon_side[3] = {56, 44, 24};
+
+void gfx_icon(int id, int x, int y, int size)
+{
+    int n = icon_side[size], i, j;
+    const u32 *p = icon_art[size] + (u64)id * n * n;
+    for (j = 0; j < n; j++)
+        for (i = 0; i < n; i++) {
+            u32 c = p[j * n + i];
+            dot(x + i, y + j, c & 0xffffff, (int)(c >> 24));
+        }
+}
+
+void gfx_glyph(int id, int x, int y, u32 color)
+{
+    const u8 *p = glyph_art + id * 256;
+    int i, j;
+    for (j = 0; j < 16; j++)
+        for (i = 0; i < 16; i++) dot(x + i, y + j, color, p[j * 16 + i]);
+}
+
+void gfx_pointer(int style, int x, int y)
+{
+    static const u32 fill[4] = {0xffffff, 0x111318, 0xfbbf24, 0xffffff};
+    int big = style == 3 ? 2 : 0, n = big ? 34 : 24, i, j, layer;
+    for (layer = 0; layer < 2; layer++) {
+        const u8 *p = cursor_art[big + layer];
+        u32 color = layer ? fill[style] : style == 1 ? 0xffffff : 0x111318;
+        for (j = 0; j < n; j++)
+            for (i = 0; i < n; i++) dot(x - 2 + i, y - 2 + j, color, p[j * n + i]);
+    }
+}
+
+/* Immagine con trasparenza e immagine piena. */
+void gfx_image(int x, int y, int w, int h, const u32 *p)
+{
+    int i, j;
+    for (j = 0; j < h; j++) {
+        if (y + j < cy0 || y + j >= cy1) continue;
+        for (i = 0; i < w; i++) {
+            u32 c = p[j * w + i];
+            dot(x + i, y + j, c & 0xffffff, (int)(c >> 24));
+        }
+    }
+}
+
+void gfx_copy(int x, int y, int w, int h, const u32 *p)
+{
+    int i, j;
+    for (j = 0; j < h; j++)
+        for (i = 0; i < w; i++) dot(x + i, y + j, p[j * w + i] & 0xffffff, 255);
+}
+
+/* Sfondo: sfumatura diagonale con tre aloni di luce, calcolata una volta. */
+void gfx_wallpaper(int theme)
+{
+    static const u32 colors[4][5] = {
+        {0x0b3b36, 0x05161f, 0x1fbf8f, 0x2563eb, 0xa3e635},
+        {0x14245c, 0x070b1c, 0x3b82f6, 0x8b5cf6, 0x22d3ee},
+        {0x3b1452, 0x10061c, 0xc026d3, 0xf43f5e, 0x6366f1},
+        {0x343a46, 0x101216, 0x64748b, 0x94a3b8, 0x475569}};
+    static const int blob[3][4] = {{1020, 130, 620, 150}, {230, 720, 560, 135}, {760, 640, 420, 70}};
+    int x, y, k;
+    if (theme != wall_theme) {
+        for (y = 0; y < screen_h; y++)
+            for (x = 0; x < screen_w; x++) {
+                u32 c = mix(colors[theme][0], colors[theme][1], (x + 2 * y) * 255 / (screen_w + 2 * screen_h));
+                for (k = 0; k < 3; k++) {
+                    int dx = x - blob[k][0], dy = y - blob[k][1], r = blob[k][2];
+                    int d = (int)isqrt((u32)(dx * dx + dy * dy));
+                    if (d < r) {
+                        int t = (r - d) * 256 / r;
+                        t = (t * t >> 8) * (768 - 2 * t) >> 8;          /* bordo morbido */
+                        c = mix(c, colors[theme][2 + k], (blob[k][3] * t >> 8) + ((x * 7 + y * 13) % 3));
+                    }
+                }
+                wall[y * screen_w + x] = c;
+            }
+        wall_theme = theme;
+    }
+    memcpy(back, wall, (u64)screen_w * screen_h * 4);
+}
+
+/* ---------- zone cliccabili, registrate mentre si disegna ---------- */
+
+typedef struct { short x, y, w, h; int owner, code; } Hit;
+static Hit hits[MAX_HITS];
+static int hit_count, hit_owner;
+
+void ui_hits_reset(void) { hit_count = 0; }
+void ui_hits_owner(int owner) { hit_owner = owner; }
+
+void ui_hit(int x, int y, int w, int h, int code)
+{
+    Hit *z;
+    if (x < cx0) { w -= cx0 - x; x = cx0; }
+    if (y < cy0) { h -= cy0 - y; y = cy0; }
+    if (x + w > cx1) w = cx1 - x;
+    if (y + h > cy1) h = cy1 - y;
+    if (w <= 0 || h <= 0 || hit_count == MAX_HITS) return;
+    z = &hits[hit_count++];
+    z->x = (short)x; z->y = (short)y; z->w = (short)w; z->h = (short)h;
+    z->owner = hit_owner; z->code = code;
+}
+
+int ui_hit_at(int owner, int x, int y)
+{
+    int i;
+    for (i = hit_count - 1; i >= 0; i--)
+        if (hits[i].owner == owner && x >= hits[i].x && x < hits[i].x + hits[i].w &&
+            y >= hits[i].y && y < hits[i].y + hits[i].h) return hits[i].code;
+    return 0;
+}
+
+int ui_hover(int x, int y, int w, int h)
+{
+    return mouse_x >= x && mouse_x < x + w && mouse_y >= y && mouse_y < y + h &&
+           mouse_x >= cx0 && mouse_x < cx1 && mouse_y >= cy0 && mouse_y < cy1;
+}
+
+/* Pulsante a pillola: stile 0 principale, 1 tenue, 2 pericolo, 3 spento. */
+void ui_button(int x, int y, int w, int h, const char *label, int style, int code)
+{
+    static const u32 face[4] = {0x178a5e, 0xeef0f2, 0xfdecec, 0xf3f4f6};
+    static const u32 over[4] = {0x1ea372, 0xe1e5e9, 0xfbdada, 0xf3f4f6};
+    static const u32 ink[4] = {0xffffff, 0x1b1f24, 0xc53030, 0xa0a6b0};
+    gfx_round(x, y, w, h, h / 2, style != 3 && ui_hover(x, y, w, h) ? over[style] : face[style], 255);
+    ui_center(x, y + (h - ui_height(F_BOLD)) / 2, w, label, ink[style], F_BOLD);
+    if (code && style != 3) ui_hit(x, y, w, h, code);
+}
+
+/* ---------- uscita ---------- */
 
 void gfx_flip(void)
 {
     int i, j;
     for (j = 0; j < screen_h; j++) {
         u32 *src = back + j * screen_w, *dst = front + j * pitch;
-        if (!swap_rb)
-            for (i = 0; i < screen_w; i++) dst[i] = src[i];
+        if (!swap_rb) memcpy(dst, src, (u64)screen_w * 4);
         else
             for (i = 0; i < screen_w; i++) {
                 u32 c = src[i];

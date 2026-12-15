@@ -1,0 +1,37 @@
+level: 5
+title: Il tuo gioco | Your game
+expect: uses forever key random rect
+== it
+Hai tutti i pezzi: tasti, caso, disegno, ripetizioni, scelte.
+
+ESERCIZIO
+Un quadrato cade dall'alto in un punto a caso; con a e d muovi il cesto per prenderlo.
+== en
+You have all the pieces: keys, chance, drawing, loops, choices.
+
+EXERCISE
+A square falls from a random place; move the basket with a and d to catch it.
+== code
+p = 40
+random x 90
+== solution
+p = 40
+random x 90
+forever
+  key k
+  if k = 'a'
+    p = p - 4
+  end
+  if k = 'd'
+    p = p + 4
+  end
+  y = y + 1
+  if y > 56
+    y = 0
+    random x 90
+  end
+  clear
+  rect p 56 14 3
+  rect x y 4 4
+  wait 4
+end

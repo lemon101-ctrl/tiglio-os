@@ -34,10 +34,13 @@ static struct {
     int stage;                      /* 0 niente, 1 risolve il nome, 2 aspetta */
     u32 ip;
     u16 seq;
-    int sent;
+    int sent, web;                  /* web: il nome serve al browser */
     u64 start, retry;
     char name[64];
 } job;
+
+static u32 dns_ip;
+static int dns_done;
 
 int net_present(void) { return regs != 0; }
 u32 net_ip(void) { return my_ip; }
@@ -213,7 +216,7 @@ static void dhcp_receive(const u8 *p, int len)
         gateway = router;
         dns_server = dns;
         dhcp_state = 2;
-        str_copy(text, "Rete pronta, indirizzo ", 40);
+        str_copy(text, T("Rete pronta, indirizzo ", "Network ready, address "), 40);
         net_format_ip(text + str_len(text), my_ip);
         app_print(text);
     }
@@ -277,15 +280,19 @@ static void dns_receive(const u8 *p, int len)
         if (get16(p + i) == 1 && size == 4) {
             char text[64];
             u32 ip = get32(p + i + 10);
-            str_copy(text, "Indirizzo trovato: ", 32);
-            net_format_ip(text + str_len(text), ip);
-            app_print(text);
-            ping_begin(ip);
+            if (job.web) { dns_ip = ip; dns_done = 1; job.stage = 0; }
+            else {
+                str_copy(text, T("Indirizzo trovato: ", "Address found: "), 32);
+                net_format_ip(text + str_len(text), ip);
+                app_print(text);
+                ping_begin(ip);
+            }
             return;
         }
         i += 10 + size;
     }
-    app_print("Nome non trovato");
+    if (job.web) dns_done = -1;
+    else app_print(T("Nome non trovato", "Name not found"));
     job.stage = 0;
 }
 
@@ -303,9 +310,9 @@ static void icmp_receive(u32 from, const u8 *p, int len)
     } else if (p[0] == 0 && job.stage == 2 && from == job.ip && get16(p + 6) == job.seq) {
         char text[64];
         u64 ms = (ticks - job.start) * 10;
-        str_copy(text, "Risposta da ", 16);
+        str_copy(text, T("Risposta da ", "Reply from "), 16);
         net_format_ip(text + str_len(text), from);
-        str_copy(text + str_len(text), ms ? " in " : " in meno di ", 16);
+        str_copy(text + str_len(text), ms ? " in " : T(" in meno di ", " in under "), 16);
         str_num(text + str_len(text), ms ? ms : 10, 1);
         str_copy(text + str_len(text), " ms", 4);
         app_print(text);
@@ -328,6 +335,7 @@ static void ip_receive(const u8 *p, int len)
     p += head;
     len = total - head;
     if (p[-head + 9] == 1) icmp_receive(from, p, len);
+    else if (p[-head + 9] == 6) web_receive(from, p, len);
     else if (p[-head + 9] == 17 && len >= 8) {
         int size = get16(p + 4);
         if (size < 8 || size > len) return;
@@ -353,7 +361,7 @@ static void frame_receive(const u8 *f, int len)
 }
 
 /* --- comandi --- */
-static int parse_ip(const char *s, u32 *out)
+int net_parse_ip(const char *s, u32 *out)
 {
     u32 ip = 0, part, i;
     for (i = 0; i < 4; i++) {
@@ -370,15 +378,37 @@ static int parse_ip(const char *s, u32 *out)
 void net_ping(const char *target)
 {
     u32 ip;
-    if (!regs) { app_print("Nessuna scheda di rete supportata"); return; }
-    if (dhcp_state != 2) { app_print("La rete non e' ancora pronta"); return; }
-    if (!*target || str_len(target) > 60) { app_print("Uso: ping INDIRIZZO oppure ping nome.com"); return; }
+    if (!regs) { app_print(T("Nessuna scheda di rete supportata", "No supported network card")); return; }
+    if (dhcp_state != 2) { app_print(T("La rete non \350 ancora pronta", "The network is not ready yet")); return; }
+    if (!*target || str_len(target) > 60) { app_print(T("Uso: ping INDIRIZZO oppure ping nome.com", "Usage: ping ADDRESS or ping name.com")); return; }
     job.seq++;
-    if (parse_ip(target, &ip)) { ping_begin(ip); return; }
+    job.web = 0;
+    if (net_parse_ip(target, &ip)) { ping_begin(ip); return; }
     str_copy(job.name, target, sizeof(job.name));
     job.stage = 1;
     job.sent = 0;
     job.start = job.retry = ticks;
+}
+
+void net_send_tcp(u32 dst, const u8 *segment, int len) { send_ip(dst, 6, segment, len); }
+
+void net_dns_start(const char *name)
+{
+    job.seq++;
+    job.web = 1;
+    dns_done = 0;
+    str_copy(job.name, name, sizeof(job.name));
+    job.stage = 1;
+    job.sent = 0;
+    job.start = job.retry = ticks;
+}
+
+int net_dns_result(u32 *ip)
+{
+    int r = dns_done;
+    if (r > 0) *ip = dns_ip;
+    dns_done = 0;
+    return r;
 }
 
 /* --- avvio e ciclo --- */
@@ -448,7 +478,8 @@ void net_poll(void)
     }
 
     if (job.stage && ticks - job.start > 400) {
-        app_print("Nessuna risposta");
+        if (job.web) dns_done = -1;
+        else app_print(T("Nessuna risposta", "No reply"));
         job.stage = 0;
     } else if (job.stage && ticks >= job.retry) {
         job.retry = ticks + 100;

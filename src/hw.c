@@ -13,13 +13,13 @@ typedef struct { u16 limit; u64 base; } Idtr;
 
 static Gate idt[256];
 volatile u64 ticks;
-volatile int mouse_x, mouse_y, mouse_buttons;
+volatile int mouse_x, mouse_y, mouse_buttons, mouse_wheel;
 
 static volatile KeyEvent queue[64];
 static volatile u32 q_head, q_tail;
 static int shift, ctrl, extended;
-static u8 packet[3];
-static int packet_n;
+static u8 packet[4];
+static int packet_n, packet_size = 3;
 
 static void push_key(int type, char ch)
 {
@@ -69,6 +69,12 @@ static void keyboard(u8 code)
     if (code == 0xE0) { extended = 1; return; }
     if (extended) {
         extended = 0;
+        if (code == 0x48) push_key(EV_UP, 0);                       /* frecce */
+        if (code == 0x50) push_key(EV_DOWN, 0);
+        if (code == 0x4B) push_key(EV_LEFT, 0);
+        if (code == 0x4D) push_key(EV_RIGHT, 0);
+        if (code == 0x49) push_key(EV_PGUP, 0);
+        if (code == 0x51) push_key(EV_PGDN, 0);
         if ((code & 0x7F) == 0x38) altgr = !(code & 0x80);
         if ((code & 0x7F) == 0x1D && !altgr) ctrl = !(code & 0x80);
         return;
@@ -83,6 +89,9 @@ static void keyboard(u8 code)
         if (code == 0x2F) push_key(EV_PASTE, 0);
         return;
     }
+    if (code == 0x41) { push_key(EV_F7, 0); return; }
+    if (code == 0x42) { push_key(EV_F8, 0); return; }
+    if (code == 0x43) { push_key(EV_F9, 0); return; }
     if (code >= 0x3B && code <= 0x40) { push_key(EV_F1 + (code - 0x3B), 0); return; }
     if (layout_it && code == 0x56) { push_key(EV_KEY, shift ? '>' : '<'); return; }
     if (code >= 58) return;
@@ -99,7 +108,8 @@ static void mouse(u8 byte)
     int dx, dy, x, y;
     if (packet_n == 0 && !(byte & 0x08)) return;   /* risincronizza */
     packet[packet_n++] = byte;
-    if (packet_n < 3) return;
+    if (packet_n < packet_size) return;
+    if (packet_size == 4) mouse_wheel += (signed char)packet[3];
     packet_n = 0;
     dx = packet[1] - ((packet[0] & 0x10) ? 256 : 0);
     dy = packet[2] - ((packet[0] & 0x20) ? 256 : 0);
@@ -120,8 +130,9 @@ u64 interrupt_handler(u64 vector, u64 sp)
         /* altrimenti e' un errore del kernel: panic */
         str_num(n, vector, 1);
         gfx_rect(0, 0, screen_w, screen_h, 0x7a1f1f);
-        gfx_text(40, 40, "KERNEL PANIC - eccezione CPU n.", 0xffffff, 2);
-        gfx_text(40, 80, n, 0xffffff, 3);
+        gfx_clip_off();
+        ui_text(40, 40, "KERNEL PANIC - eccezione CPU n.", 0xffffff, F_TITLE);
+        ui_text(40, 80, n, 0xffffff, F_HERO);
         gfx_flip();
         _disable();
         for (;;) __halt();
@@ -156,6 +167,12 @@ static void ps2_init(void)
     wait_write(); __outbyte(0x64, 0x60);
     wait_write(); __outbyte(0x60, config);
     mouse_cmd(0xF6);
+    mouse_cmd(0xF3); mouse_cmd(200);                /* sequenza per la rotella */
+    mouse_cmd(0xF3); mouse_cmd(100);
+    mouse_cmd(0xF3); mouse_cmd(80);
+    mouse_cmd(0xF2);
+    wait_read();
+    if (__inbyte(0x60) == 3) packet_size = 4;
     mouse_cmd(0xF4);
 }
 

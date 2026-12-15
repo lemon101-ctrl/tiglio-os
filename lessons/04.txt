@@ -1,0 +1,21 @@
+level: 2
+title: Un punto | One dot
+expect: pixels 10 10 2
+== it
+Lo schermo e' largo 96 punti e alto 60. x va verso destra, y verso il basso. In alto a sinistra c'e' 0 0.
+
+  point x y
+
+ESERCIZIO
+Disegna un punto in 10 10.
+== en
+The screen is 96 dots wide and 60 high. x goes right, y goes down. Top left is 0 0.
+
+  point x y
+
+EXERCISE
+Draw a dot at 10 10.
+== code
+point 1 1
+== solution
+point 10 10

@@ -1,48 +1,49 @@
-# Roadmap di Tiglio OS
+# Tiglio OS roadmap
 
-Regole fisse: nessun account, nessuna telemetria, nessun server nostro che
-raccoglie dati, niente a pagamento, nessuna libreria di terzi nel sistema.
+Fixed rules: no accounts, no telemetry, no server of ours collecting data, nothing paid.
+Third-party code is kept to what cannot be written safely by us (today: TLS and image decoding). Anything reused in the future is named and
+credited, never presented as ours.
 
-## Tappe
+## Steps
 
-| # | Tappa | Si considera finita quando |
+| # | Step | State |
 |---|---|---|
-| 1 | Scheda di rete (Intel e1000), Ethernet, ARP, IPv4, DHCP, ping | `ping` risponde dalla macchina virtuale |
-| 2 | UDP, DNS, TCP, HTTP | si scarica una pagina di prova |
-| 3 | Browser di testo, poi schede | legge pagine HTML semplici senza bloccarsi |
-| 4 | Formato `.tig` e compilatore di Semi | un programma Semi diventa un eseguibile che gira in ring 3 |
-| 5 | TLS e firme digitali | HTTPS e pacchetti verificati |
-| 6 | Tiglio Store | installa, disinstalla e reinstalla un'app dal catalogo |
-| 7 | App di programmazione con lezioni a livelli | si impara Semi dentro Tiglio |
+| 1 | Network card, ARP, IPv4, DHCP, ping | done |
+| 2 | UDP, DNS, TCP, HTTP | done |
+| 3 | Browser with search, tabs, images and basic style | done |
+| 4 | `.tig` format, Semi compiler and C kit | done |
+| 5 | TLS (done, with BearSSL) and signature checks for downloads | half done |
+| 6 | Tiglio Store: install, remove, reinstall | done, with online catalogue |
+| 7 | Coding app with lessons and levels | done |
+| 8 | Real hardware: USB keyboard and mouse, AHCI/NVMe, installer | to do |
 
-## Limiti da conoscere
+## Modern websites
 
-- **Wi-Fi e Bluetooth:** in VirtualBox non esiste un dispositivo Wi-Fi o
-  Bluetooth virtuale. La rete virtuale usa la connessione del PC, anche se e'
-  Wi-Fi. Sull'hardware vero servono driver e firmware per ogni chip: rimandati.
-- **Browser:** un motore scritto da zero leggera' pagine semplici, non i siti
-  moderni con molto JavaScript.
-- **Ricerca:** non possiamo avere un nostro indice del web. Una ricerca usera'
-  un servizio di terzi, che vede le parole cercate: deve essere una scelta
-  dell'utente, spiegata in chiaro.
-- **Crittografia scritta da noi:** finche' nessuno esterno l'ha controllata,
-  non va usata per password o pagamenti.
-- **Altri linguaggi:** non si puo' convertire "qualsiasi linguaggio". Gira cio'
-  per cui scriviamo un compilatore: prima Semi.
+Most sites need HTTPS, CSS and JavaScript. Writing a full engine from scratch is years of
+work for a team. HTTPS works now; the next realistic step is to port an
+existing open-source engine (NetSurf is a candidate) under our own interface, credited as
+what it is. Heavy web apps will still not work.
+
+## Converting existing apps to `.tig`
+
+Semi and C (with the [kit](SDK.md)) compile to `.tig`. There is no tool that turns any app into a `.tig`
+without changes. The planned route:
+
+1. More of the C standard library, then C++.
+2. Later, a subset of Python for small programs.
+
+An app written for Windows or a phone will always need its screen and input part adapted.
+
+## Wi-Fi and Bluetooth
+
+The system detects the chips but has no drivers. Each chip needs its own driver and
+usually a firmware file from its maker. The first target is the chip of a real test PC.
 
 ## Store
 
-- Il catalogo e' un repository GitHub separato. Chi vuole pubblicare apre una
-  richiesta; entra solo cio' che un amministratore approva.
-- Il sistema scarica il catalogo e verifica la firma. Nessun account.
-  GitHub vede comunque l'indirizzo IP, secondo le sue regole.
-- Solo app gratuite e con sorgente leggibile: un eseguibile chiuso non si puo'
-  controllare.
-- "TIGLIO" come autore vale solo per le app scritte dal progetto.
-- Lo store non si puo' disinstallare; le altre app si' e si possono reinstallare.
-
-## Dati e legge
-
-Non raccogliere dati riduce molto gli obblighi ma non li azzera per forza,
-soprattutto per uno store aperto a terzi. Prima di aprirlo al pubblico
-conviene chiedere un parere competente.
+- The catalogue is a separate GitHub repository that only the maintainers can change.
+- The system downloads over HTTPS and checks size and SHA-256. A separate signature is still to do.
+- Only free apps. It starts with the project's own apps; see [LEGAL.md](LEGAL.md) for
+  why submissions from others wait.
+- "TIGLIO" is the author name only for apps written by the project.
+- The store cannot be removed; other apps can, and can be installed again.

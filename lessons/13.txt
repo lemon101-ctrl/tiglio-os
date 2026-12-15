@@ -1,0 +1,44 @@
+level: 5
+title: I tasti | Keys
+expect: uses forever key if
+== it
+key mette in una variabile l'ultimo tasto premuto, 0 se nessuno. 'a' e' il tasto a.
+
+  key k
+  if k = 'a'
+    x = x - 2
+  end
+
+ESERCIZIO
+Muovi il quadrato con a e d.
+== en
+key puts the last key pressed into a variable, 0 if none. 'a' is the a key.
+
+  key k
+  if k = 'a'
+    x = x - 2
+  end
+
+EXERCISE
+Move the square with a and d.
+== code
+x = 40
+forever
+  clear
+  rect x 40 8 8
+  wait 3
+end
+== solution
+x = 40
+forever
+  key k
+  if k = 'a'
+    x = x - 2
+  end
+  if k = 'd'
+    x = x + 2
+  end
+  clear
+  rect x 40 8 8
+  wait 3
+end

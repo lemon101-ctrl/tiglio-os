@@ -1,0 +1,577 @@
+/* Browser di Tiglio: HTTP e HTTPS, schede, pagine con stile di base e
+   immagini, scaricamenti per lo Store. La ricerca usa DuckDuckGo.
+   SPDX-License-Identifier: MIT */
+#include "page.h"
+
+#define PAGE_MAX   (768 * 1024)
+#define WINDOW     16384
+#define MSS_OUT    1400
+#define MAX_TABS   4
+#define TAB_W      210
+#define MAX_SHEETS 3
+
+static char page[PAGE_MAX + 1];
+static int page_len;
+
+typedef struct {
+    Doc doc;
+    int top;
+    char current[URL_MAX], previous[URL_MAX];
+    const char *status;
+} Tab;
+static Tab tabs[MAX_TABS];
+static Tab *tab = tabs;
+static int tab_count = 1, tab_now, visible = 20;
+
+/* cio' che si sta scaricando */
+enum { GET_PAGE, GET_SHEET, GET_IMAGE, GET_FILE };
+static int job, image_job;
+static FetchDone file_done;
+static Tab *job_tab;
+static char *html;                          /* la pagina, in attesa dei fogli di stile */
+static char sheets[MAX_SHEETS][URL_MAX];
+static int sheet_count, sheet_next;
+static const char *net_status;
+
+static char host[96], path[URL_MAX], request_url[URL_MAX];
+static char bar[URL_MAX];
+static int bar_len, redirects;
+
+enum { IDLE, RESOLVE, CONNECT, TRANSFER };
+static int state;
+static u32 peer, snd_seq, rcv_next;
+static u16 port = 40000;
+static u64 last_activity, retry_at;
+static char request[640];
+static int request_len, request_done;
+static int secure;
+static u16 remote = 80;
+static char out[6144];
+static int out_len, out_acked, out_sent;
+static u32 out_base;
+static char tls_message[64];
+
+#define starts url_starts
+
+static void append(char *dst, const char *src, int max)
+{
+    int n = str_len(dst);
+    str_copy(dst + n, src, max - n);
+}
+
+static void request_url_load(const char *url);
+static void finish(void);
+
+static void fail(const char *why)
+{
+    int was = job;
+    state = IDLE;
+    job = GET_PAGE;
+    if (was == GET_FILE) { if (file_done) file_done(0, 0, 0); return; }
+    if (was == GET_IMAGE) return;               /* si passa alla prossima */
+    if (was == GET_SHEET) { job = GET_SHEET; finish(); return; }
+    job_tab->status = why;
+}
+
+#define status net_status
+#include "http.inc"
+#undef status
+
+static void show_page(void)
+{
+    Doc *d = &job_tab->doc;
+    doc_clear(d);
+    html_render(d, html, job_tab->current);
+    job_tab->top = 0;
+    kfree(html);
+    html = 0;
+}
+
+static void next_sheet(void)
+{
+    if (sheet_next < sheet_count) {
+        job = GET_SHEET;
+        redirects = 0;
+        request_url_load(sheets[sheet_next++]);
+    } else show_page();
+}
+
+static void finish(void)
+{
+    char *body, *p;
+    int code = 0, i, was = job, n;
+    state = IDLE;
+    page[page_len] = 0;
+    for (body = page; page_len >= 12 && body < page + page_len - 3; body++)
+        if (body[0] == '\r' && body[1] == '\n' && body[2] == '\r' && body[3] == '\n') break;
+    if (page_len < 12 || !starts(page, "http/") || body >= page + page_len - 3) {
+        fail(T("Risposta non valida", "Invalid answer"));
+        return;
+    }
+    for (p = page; *p && *p != ' '; p++) ;
+    for (i = 1; i <= 3 && p[i] >= '0' && p[i] <= '9'; i++) code = code * 10 + p[i] - '0';
+    body[2] = 0;
+    body += 4;
+    n = page_len - (int)(body - page);
+
+    if (code >= 300 && code < 400) {
+        for (p = page; *p; p++)
+            if (p[0] == '\n' && starts(p + 1, "location:")) {
+                char target[URL_MAX], href[URL_MAX];
+                int k = 0;
+                for (p += 10; *p == ' '; p++) ;
+                while (*p && *p != '\r' && *p != '\n' && k < URL_MAX - 1) href[k++] = *p++;
+                href[k] = 0;
+                url_absolute(target, request_url, href);
+                if (++redirects <= 5) {
+                    if (was == GET_PAGE) str_copy(job_tab->current, target, URL_MAX);
+                    request_url_load(target);
+                } else fail(T("Troppi reindirizzamenti", "Too many redirects"));
+                return;
+            }
+    }
+
+    job = GET_PAGE;
+    if (was == GET_FILE) {
+        if (file_done) file_done(code == 200, (u8 *)body, n);
+    } else if (was == GET_IMAGE) {
+        Image *im = &job_tab->doc.images[image_job];
+        if (code == 200) {
+            int iw = im->want_w, ih = 0;
+            im->pixels = img_load((u8 *)body, n, TEXT_W - 40, 460, &iw, &ih);
+            im->w = iw;
+            im->h = ih;
+        }
+    } else if (was == GET_SHEET) {
+        if (code == 200) css_add(body, n);
+        next_sheet();
+    } else {
+        job_tab->status = code != 200 ? T("Il sito ha risposto con un errore", "The site answered with an error") : "";
+        kfree(html);
+        html = kmalloc(n + 1);
+        if (!html) return;
+        memcpy(html, body, n);
+        html[n] = 0;
+        css_reset();
+        sheet_count = html_stylesheets(html, job_tab->current, sheets, MAX_SHEETS);
+        sheet_next = 0;
+        next_sheet();
+    }
+}
+
+static void request_url_load(const char *url)
+{
+    const char *p = url;
+    int n = 0;
+    u32 ip;
+    str_copy(request_url, url, URL_MAX);
+    url = request_url;
+    p = url;
+    secure = 1;                                 /* senza schema si usa HTTPS */
+    if (starts(p, "https://")) p += 8;
+    else if (starts(p, "http://")) { p += 7; secure = 0; }
+    remote = secure ? 443 : 80;
+    while (*p && *p != '/' && *p != '?' && *p != '#' && n < (int)sizeof(host) - 1) host[n++] = *p++;
+    host[n] = 0;
+    str_copy(path, *p == '/' ? p : "/", URL_MAX);
+    if (*p == '?') append(path, p, URL_MAX);
+    for (n = 0; path[n]; n++) if (path[n] == '#') path[n] = 0;
+
+    request[0] = 0;
+    append(request, "GET ", sizeof(request));
+    append(request, path, sizeof(request));
+    append(request, " HTTP/1.0\r\nHost: ", sizeof(request));
+    append(request, host, sizeof(request));
+    append(request, "\r\nUser-Agent: TiglioOS/0.11 (hobby OS)\r\nAccept: text/html,image/png,image/jpeg,*/*\r\nConnection: close\r\n\r\n", sizeof(request));
+    request_len = str_len(request);
+    page_len = 0;
+
+    if (!net_ip()) { fail(T("La rete non e' pronta", "The network is not ready")); return; }
+    if (net_parse_ip(host, &ip)) connect_to(ip);
+    else {
+        state = RESOLVE;
+        net_status = T("Cerco il sito...", "Looking up the site...");
+        last_activity = ticks;
+        net_dns_start(host);
+    }
+}
+
+/* Interrompe cio' che si sta scaricando. */
+static void cancel(void)
+{
+    if (state != IDLE) state = IDLE;
+    if (job == GET_FILE) store_cancelled();
+    job = GET_PAGE;
+    kfree(html);
+    html = 0;
+}
+
+static void load(const char *url)
+{
+    cancel();
+    job_tab = tab;
+    doc_clear(&tab->doc);                       /* mai il testo vecchio sotto un indirizzo nuovo */
+    tab->top = 0;
+    tab->status = "";
+    str_copy(tab->current, "", URL_MAX);
+    if (!starts(url, "http://") && !starts(url, "https://")) str_copy(tab->current, "https://", URL_MAX);
+    append(tab->current, url, URL_MAX);
+    request_url_load(tab->current);
+}
+
+int web_fetch_busy(void) { return state != IDLE || job != GET_PAGE; }
+
+int web_fetch(const char *url, FetchDone done)
+{
+    if (web_fetch_busy()) return 0;
+    job = GET_FILE;
+    file_done = done;
+    redirects = 0;
+    request_url_load(url);
+    return 1;
+}
+
+int web_fetch_bytes(void) { return job == GET_FILE ? page_len : 0; }
+
+/* Quando non c'e' altro da fare, scarica la prossima immagine della scheda. */
+static void next_image(void)
+{
+    int i;
+    if (state != IDLE || job != GET_PAGE || !net_ip()) return;
+    for (i = 0; i < tab->doc.image_count; i++)
+        if (!tab->doc.images[i].tried) {
+            tab->doc.images[i].tried = 1;
+            job = GET_IMAGE;
+            job_tab = tab;
+            image_job = i;
+            redirects = 0;
+            request_url_load(tab->doc.images[i].url);
+            return;
+        }
+}
+
+void web_poll(void)
+{
+    u32 ip;
+    if (state == RESOLVE) {
+        int r = net_dns_result(&ip);
+        if (r > 0) connect_to(ip);
+        else if (r < 0) fail(T("Sito non trovato", "Site not found"));
+    } else if (state >= CONNECT) {
+        if (ticks - last_activity > 3000) {             /* 30 secondi di silenzio */
+            if (page_len) finish(); else fail(T("Il sito non risponde", "The site does not answer"));
+        } else if (ticks >= retry_at) {
+            retry_at = ticks + (state == CONNECT ? 50 : 100);
+            if (state == CONNECT) segment(0x02, snd_seq, 0, 0);
+            else if (out_acked < out_sent) { out_sent = out_acked; send_queued(); }
+        }
+    } else next_image();
+}
+
+int web_loading(void) { return state != IDLE; }
+
+/* ---------- schede e navigazione ---------- */
+
+static void select_tab(int i)
+{
+    if (i == tab_now) return;
+    if (job != GET_FILE) cancel();
+    tab_now = i;
+    tab = &tabs[i];
+}
+
+static void new_tab(void)
+{
+    if (tab_count == MAX_TABS) { tab->status = T("Massimo 4 schede", "4 tabs at most"); return; }
+    select_tab(tab_count++);
+    doc_clear(&tab->doc);
+    tab->top = 0;
+    tab->current[0] = tab->previous[0] = 0;
+    tab->status = "";
+}
+
+static void close_tab(void)
+{
+    int i;
+    if (job != GET_FILE) cancel();
+    bar_len = 0;
+    bar[0] = 0;
+    doc_clear(&tab->doc);
+    if (tab_count == 1) { tab->current[0] = tab->previous[0] = 0; tab->status = ""; return; }
+    for (i = tab_now; i < tab_count - 1; i++) memcpy(&tabs[i], &tabs[i + 1], sizeof(Tab));
+    memset(&tabs[tab_count - 1], 0, sizeof(Tab));       /* le immagini ora sono della scheda prima */
+    tab_count--;
+    if (tab_now == tab_count) tab_now--;
+    tab = &tabs[tab_now];
+}
+
+/* I risultati di ricerca passano da un reindirizzamento: si apre
+   direttamente la pagina di destinazione. */
+static void unwrap(char *url)
+{
+    char real[URL_MAX];
+    int i, n = 0;
+    for (i = 0; url[i] && !starts(url + i, "duckduckgo.com/l/?uddg="); i++) ;
+    if (!url[i]) return;
+    for (i += 23; url[i] && url[i] != '&' && n < URL_MAX - 1; i++) {
+        if (url[i] == '%' && url[i + 1] && url[i + 2]) {
+            int a = url[i + 1] | 32, b = url[i + 2] | 32;
+            a = a >= 'a' ? a - 'a' + 10 : a - '0';
+            b = b >= 'a' ? b - 'a' + 10 : b - '0';
+            real[n++] = (char)(a * 16 + b);
+            i += 2;
+        } else real[n++] = url[i];
+    }
+    real[n] = 0;
+    if (starts(real, "http")) str_copy(url, real, URL_MAX);
+}
+
+enum { W_TAB = 20, W_CLOSE = 30, W_NEW = 40, W_BACK, W_RELOAD, W_SITE = 50, W_LINK = 100 };
+static const char *const site[4][2] = {
+    {"Wikipedia", "https://en.wikipedia.org/wiki/Main_Page"}, {"DuckDuckGo", "https://html.duckduckgo.com/html/"},
+    {"GNU", "https://www.gnu.org/"}, {"Example", "https://example.com/"}};
+
+/* Cio' che si scrive nella barra: indirizzo, ricerca, numero di link o b. */
+void web_open(const char *text)
+{
+    int i, number = 0, digits = 1, dot = 0, space = 0;
+    char url[URL_MAX];
+
+    if (!*text) return;
+    if (str_eq(text, "+")) { new_tab(); return; }
+    if (str_eq(text, "-")) { close_tab(); return; }
+    for (i = 0; text[i]; i++) {
+        if (text[i] >= '0' && text[i] <= '9') number = number < 1000 ? number * 10 + text[i] - '0' : number;
+        else digits = 0;
+        if (text[i] == '.') dot = 1;
+        if (text[i] == ' ') space = 1;
+    }
+    if (digits) {
+        if (number < 1 || number > tab->doc.link_count) { tab->status = T("Link inesistente", "No such link"); return; }
+        str_copy(url, tab->doc.links[number - 1], URL_MAX);
+        unwrap(url);
+    } else if (str_eq(text, "b")) {
+        if (!tab->previous[0]) { tab->status = T("Non c'e' una pagina precedente", "There is no previous page"); return; }
+        str_copy(url, tab->previous, URL_MAX);
+    } else if (starts(text, "http://") || starts(text, "https://") || (dot && !space)) {
+        str_copy(url, text, URL_MAX);
+    } else {                                            /* ricerca */
+        static const char hex[] = "0123456789ABCDEF";
+        int n;
+        str_copy(url, "https://html.duckduckgo.com/html/?q=", URL_MAX);
+        n = str_len(url);
+        for (i = 0; text[i] && n < URL_MAX - 4; i++) {
+            unsigned char c = (unsigned char)text[i];
+            if ((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9')) url[n++] = (char)c;
+            else if (c == ' ') url[n++] = '+';
+            else { url[n++] = '%'; url[n++] = hex[c >> 4]; url[n++] = hex[c & 15]; }
+        }
+        url[n] = 0;
+    }
+    if (tab->current[0]) str_copy(tab->previous, tab->current, URL_MAX);
+    redirects = 0;
+    load(url);
+}
+
+void web_scroll(int n)
+{
+    int max = tab->doc.count - visible + 2;
+    tab->top += n;
+    if (tab->top > max) tab->top = max;
+    if (tab->top < 0) tab->top = 0;
+}
+
+void web_key(int type, char c)
+{
+    if (type == EV_F8) select_tab((tab_now + 1) % tab_count);
+    else if (type == EV_UP) web_scroll(-3);
+    else if (type == EV_DOWN) web_scroll(3);
+    else if (type == EV_PGUP) web_scroll(-(visible - 3));
+    else if (type == EV_PGDN) web_scroll(visible - 3);
+    else if (type != EV_KEY) return;
+    else if (c == '\n') {
+        web_open(bar);
+        bar_len = 0;
+        bar[0] = 0;
+    } else if (c == '\b') {
+        if (bar_len) bar[--bar_len] = 0;
+    } else if (bar_len < URL_MAX - 1) {
+        bar[bar_len++] = c;
+        bar[bar_len] = 0;
+    }
+}
+
+void web_click(int code, int mx)
+{
+    (void)mx;
+    if (code >= W_LINK) {
+        char num[8];
+        str_num(num, code - W_LINK, 1);
+        web_open(num);
+    } else if (code >= W_SITE) {
+        if (tab->current[0]) str_copy(tab->previous, tab->current, URL_MAX);
+        redirects = 0;
+        load(site[code - W_SITE][1]);
+    } else if (code == W_BACK) web_open("b");
+    else if (code == W_RELOAD) {
+        if (tab->current[0]) { char again[URL_MAX]; str_copy(again, tab->current, URL_MAX); redirects = 0; load(again); }
+    } else if (code == W_NEW) new_tab();
+    else if (code >= W_CLOSE) { select_tab(code - W_CLOSE); close_tab(); }
+    else if (code >= W_TAB) select_tab(code - W_TAB);
+}
+
+static void draw_start(int x, int y, int w, int h)
+{
+    static const u32 tint[4] = {0x374151, 0xde5833, 0xa16207, 0x2563eb};
+    int i, bx = x + w / 2 - 290, sx = x + w / 2 - 250;
+    (void)h;
+    gfx_icon(6, x + w / 2 - 28, y + 70, 0);
+    ui_center(x, y + 136, w, "Tiglio Search", 0x1b1f24, F_HERO);
+    gfx_shadow(bx, y + 204, 580, 52, 26, 14, 40);
+    gfx_round(bx, y + 204, 580, 52, 26, 0xffffff, 255);
+    gfx_glyph(G_SEARCH, bx + 22, y + 222, 0x6b7280);
+    if (bar_len) {
+        ui_fit(bx + 52, y + 219, bar, 0x1b1f24, F_BODY, 500);
+        gfx_rect(bx + 53 + (ui_width(bar, F_BODY) > 500 ? 500 : ui_width(bar, F_BODY)), y + 221, 2, 18, 0x178a5e);
+    } else ui_text(bx + 52, y + 219, T("Cerca sul web o scrivi un indirizzo", "Search the web or type an address"), 0x9ca3af, F_BODY);
+    ui_center(x, y + 272, w, T("La ricerca usa DuckDuckGo", "Search uses DuckDuckGo"), 0x9ca3af, F_SMALL);
+    for (i = 0; i < 4; i++) {
+        int cx = sx + i * 132, cy = y + 310;
+        char initial[2];
+        initial[0] = site[i][0][0];
+        initial[1] = 0;
+        if (ui_hover(cx, cy, 108, 96)) gfx_round(cx, cy, 108, 96, 14, 0xf3f4f6, 255);
+        gfx_round(cx + 30, cy + 10, 48, 48, 24, tint[i], 255);
+        ui_center(cx + 30, cy + 20, 48, initial, 0xffffff, F_TITLE);
+        ui_center(cx, cy + 68, 108, site[i][0], 0x374151, F_SMALL);
+        ui_hit(cx, cy, 108, 96, W_SITE + i);
+    }
+}
+
+static int light(u32 c) { return (int)(((c >> 16) & 255) * 3 + ((c >> 8) & 255) * 6 + (c & 255)) / 10; }
+
+/* Il colore chiesto dalla pagina, se si legge sul suo sfondo. */
+static u32 readable(u32 color, u32 back, int link)
+{
+    int d = light(color) - light(back);
+    if (d > 90 || d < -90) return color;
+    if (light(back) > 140) return link ? 0x1a5fd0 : 0x202428;
+    return 0xffffff;
+}
+
+static void draw_document(int x, int py, int w, int bottom)
+{
+    Doc *d = &tab->doc;
+    int left = x + (w - TEXT_W) / 2 + 12, ly = py + 12, i;
+
+    gfx_rect(x, py, w, bottom - py, d->page_bg);
+    visible = (bottom - py) / 26;
+    for (i = tab->top; i <= d->count && ly < bottom; i++) {
+        Line *l = &d->line[i];
+        int j = 0, px = left, step = l->flags & L_TITLE ? 34 : 23, lw = 0;
+        if (l->flags & L_IMAGE) {
+            Image *im = &d->images[l->image];
+            if (im->pixels) {
+                int ix = l->flags & L_CENTER ? x + (w - im->w) / 2 : left;
+                gfx_image(ix, ly + 2, im->w, im->h, im->pixels);
+                if (im->link) ui_hit(ix, ly + 2, im->w, im->h, W_LINK + im->link);
+                ly += im->h + 10;
+            } else if (!im->tried) {                        /* posto in attesa */
+                gfx_round(left, ly + 2, 120, 70, 8, 0xeef0f2, 255);
+                ly += 80;
+            }
+            continue;
+        }
+        if (l->bg) gfx_rect(x + (w - TEXT_W) / 2, ly - 2, TEXT_W, step + 2, l->bg & 0xffffff);
+        for (j = 0; l->text[j]; j++)
+            lw += ui_char_width(l->text[j], l->flags & L_TITLE ? F_TITLE : l->attr[j] & A_BOLD ? F_BOLD : F_BODY);
+        if (l->flags & L_CENTER) px = x + (w - lw) / 2;
+        for (j = 0; l->text[j];) {
+            int link = l->link[j], from = px, k = j, run = 0;
+            if (link) {                                     /* tutto il link insieme */
+                for (; l->text[k] && l->link[k] == link; k++)
+                    run += ui_char_width(l->text[k], l->flags & L_TITLE ? F_TITLE : l->attr[k] & A_BOLD ? F_BOLD : F_BODY);
+                if (ui_hover(px, ly, run, step)) gfx_rect(px, ly + step - 4, run, 1, 0x1a5fd0);
+            } else k = j + 1;
+            for (; j < k; j++) {
+                int font = l->flags & L_TITLE ? F_TITLE : l->attr[j] & A_BOLD ? F_BOLD : F_BODY;
+                u32 color = l->color[j] ? d->colors[l->color[j]] : link ? 0x1a5fd0 : d->text_color;
+                px += ui_char(px, ly, l->text[j], readable(color, l->bg ? l->bg & 0xffffff : d->page_bg, link), font);
+            }
+            if (link) ui_hit(from, ly, px - from, step, W_LINK + link);
+        }
+        ly += l->text[0] ? step : 12;
+    }
+    if (d->count > visible) {                               /* barra di scorrimento */
+        int track = bottom - py - 16, size = track * visible / (d->count + 1);
+        if (size < 30) size = 30;
+        gfx_round(x + w - 12, py + 8 + (track - size) * tab->top / (d->count - visible + 2), 6, size, 3, 0xc4c9d0, 255);
+    }
+}
+
+void web_draw(int x, int y, int w, int h)
+{
+    const char *message;
+    int i, ax, aw, py, loading = state != IDLE && job != GET_FILE;
+
+    /* schede nella barra del titolo */
+    for (i = 0; i < tab_count; i++) {
+        int tx = x + 12 + i * (TAB_W + 4), on = i == tab_now;
+        Tab *t = &tabs[i];
+        const char *name = t->doc.title[0] ? t->doc.title : t->current[0] ? t->current : T("Nuova scheda", "New tab");
+        if (on) {
+            gfx_round(tx, y + 7, TAB_W, 44, 10, 0xffffff, 255);
+        } else if (ui_hover(tx, y + 7, TAB_W, 30)) gfx_round(tx, y + 7, TAB_W, 30, 10, 0xd7dade, 255);
+        ui_fit(tx + 14, y + 12, name, on ? 0x1b1f24 : 0x4b5563, F_SMALL, TAB_W - 46);
+        ui_hit(tx, y + 7, TAB_W, 33, W_TAB + i);
+        gfx_glyph(G_CLOSE, tx + TAB_W - 24, y + 14, ui_hover(tx + TAB_W - 26, y + 12, 20, 20) ? 0xc53030 : 0x8a919c);
+        ui_hit(tx + TAB_W - 26, y + 12, 20, 20, W_CLOSE + i);
+    }
+    if (tab_count < MAX_TABS) {
+        int px = x + 16 + tab_count * (TAB_W + 4);
+        if (ui_hover(px, y + 9, 28, 28)) gfx_round(px, y + 9, 28, 28, 14, 0xd7dade, 255);
+        gfx_glyph(G_PLUS, px + 6, y + 15, 0x374151);
+        ui_hit(px, y + 9, 28, 28, W_NEW);
+    }
+
+    /* barra degli strumenti */
+    gfx_rect(x, y + 40, w, 48, 0xffffff);
+    gfx_rect(x, y + 88, w, 1, 0xe5e7eb);
+    for (i = 0; i < 2; i++) {
+        int bx = x + 14 + i * 38, can = i ? tab->current[0] != 0 : tab->previous[0] != 0;
+        if (can && ui_hover(bx, y + 47, 32, 32)) gfx_round(bx, y + 47, 32, 32, 16, 0xeef0f2, 255);
+        gfx_glyph(i ? G_RELOAD : G_BACK, bx + 8, y + 55, can ? 0x374151 : 0xc4c9d0);
+        ui_hit(bx, y + 47, 32, 32, i ? W_RELOAD : W_BACK);
+    }
+    ax = x + 96;
+    aw = w - 116;
+    gfx_round(ax, y + 46, aw, 34, 17, 0xf1f3f4, 255);
+    gfx_glyph(tab->current[0] && !bar_len && starts(tab->current, "https:") ? G_LOCK : G_SEARCH, ax + 14, y + 55,
+              tab->current[0] && !bar_len && starts(tab->current, "https:") ? 0x178a5e : 0x6b7280);
+    if (bar_len) {
+        ui_fit(ax + 40, y + 53, bar, 0x1b1f24, F_BODY, aw - 60);
+        if (ui_width(bar, F_BODY) < aw - 60) gfx_rect(ax + 41 + ui_width(bar, F_BODY), y + 54, 2, 18, 0x178a5e);
+    } else
+        ui_fit(ax + 40, y + 53, tab->current[0] ? tab->current : T("Cerca o scrivi un indirizzo", "Search or type an address"),
+               tab->current[0] ? 0x374151 : 0x9ca3af, F_BODY, aw - 60);
+    if (starts(tab->current, "http:") && !bar_len)
+        ui_text(ax + aw - 100, y + 54, T("Non sicuro", "Not secure"), 0xc53030, F_SMALL);
+    if (loading) {                                      /* barra che scorre */
+        int seg = 220, pos = (int)((ticks * 9) % (u64)(w + seg)) - seg;
+        gfx_clip(x, y + 88, w, 3);
+        gfx_rect(x + pos, y + 88, seg, 3, 0x22b37d);
+        gfx_clip_off();
+    }
+
+    py = y + 90;
+    gfx_clip(x, py, w, y + h - 8 - py);
+    if (!tab->current[0]) draw_start(x, py, w, h - 90);
+    else draw_document(x, py, w, y + h - 8);
+    gfx_clip_off();
+    message = state != IDLE && job != GET_IMAGE && job != GET_FILE ? net_status : tab->status;
+    if (message && *message) {                          /* messaggio in basso */
+        int tw = ui_width(message, F_SMALL) + 28;
+        gfx_round(x + 14, y + h - 40, tw, 28, 14, 0x1b1f24, 230);
+        ui_text(x + 28, y + h - 36, message, 0xffffff, F_SMALL);
+    }
+}

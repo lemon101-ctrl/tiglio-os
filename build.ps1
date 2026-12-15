@@ -1,4 +1,4 @@
-# Compila Tiglio OS con gli strumenti MSVC (Visual Studio 2022) e crea build\tiglio.img
+﻿# Compila Tiglio OS con gli strumenti MSVC (Visual Studio 2022) e crea build\tiglio.img
 $ErrorActionPreference = 'Stop'
 $root = $PSScriptRoot
 $out = Join-Path $root 'build'
@@ -15,11 +15,56 @@ if ($LASTEXITCODE) { throw 'Errore in user.asm' }
 if ($LASTEXITCODE) { throw 'Errore in isr.asm' }
 
 $objs = @("$out\isr.obj", "$out\user.obj")
-foreach ($name in 'boot', 'hw', 'gfx', 'lib', 'disk', 'mem', 'paging', 'task', 'semi', 'icons', 'pci', 'net', 'kernel') {
+foreach ($name in 'boot', 'hw', 'gfx', 'lib', 'disk', 'mem', 'paging', 'task', 'apps', 'store', 'html', 'pci', 'net', 'web', 'tig', 'code', 'kernel') {
     & $cl /nologo /c /O2 /GS- /Gs1000000 /Zl /W3 "/Fo$out\$name.obj" "$root\src\$name.c"
     if ($LASTEXITCODE) { throw "Errore in $name.c" }
     $objs += "$out\$name.obj"
 }
+
+# HTTPS: BearSSL e i certificati radice, senza libreria standard
+$vcinc = Join-Path (Split-Path (Split-Path (Split-Path $bin))) 'include'
+$ssl = Join-Path $root 'third_party\bearssl'
+$sslFlags = @('/nologo', '/c', '/O2', '/GS-', '/Gs1000000', '/Zl', '/w', '/X', "/I$ssl\compat", "/I$ssl\inc", "/I$ssl\src", "/I$vcinc",
+    '/DBR_AES_X86NI=0', '/DBR_SSE2=0', '/DBR_RDRAND=0', '/DBR_USE_URANDOM=0', '/DBR_USE_WIN32_RAND=0',
+    '/DBR_USE_UNIX_TIME=0', '/DBR_USE_WIN32_TIME=0')
+if (-not (Test-Path "$out\bearssl.lib")) {
+    New-Item -ItemType Directory -Force "$out\bearssl" | Out-Null
+    # l'elenco e' troppo lungo per la riga di comando: va in un file
+    (Get-ChildItem "$ssl\src" -Recurse -Filter *.c).FullName | ForEach-Object { "`"$_`"" } |
+        Set-Content -Encoding ascii "$out\bearssl.rsp"
+    $log = & $cl @sslFlags "/Fo$out\bearssl\" "@$out\bearssl.rsp"
+    if ($LASTEXITCODE) { $log | Select-String 'error'; throw 'Errore in BearSSL' }
+    & "$bin\lib.exe" /nologo "/OUT:$out\bearssl.lib" "$out\bearssl\*.obj"
+    if ($LASTEXITCODE) { throw 'Errore nella libreria BearSSL' }
+}
+python -I "$root\tools\ca2c.py" "$root\third_party\cacert.pem" "$out\trust_anchors.c"
+if ($LASTEXITCODE) { throw 'Errore nei certificati' }
+foreach ($file in "$root\src\tls.c", "$out\trust_anchors.c") {
+    $obj = "$out\" + [IO.Path]::GetFileNameWithoutExtension($file) + '.obj'
+    & $cl @sslFlags "/I$root\src" /W3 "/Fo$obj" $file
+    if ($LASTEXITCODE) { throw "Errore in $file" }
+    $objs += $obj
+}
+$objs += "$out\bearssl.lib"
+
+# font, icone e puntatori
+python "$root\tools\art2c.py" "$root\third_party\fonts" "$out\art.c"
+if ($LASTEXITCODE) { throw 'Errore nella grafica (serve Pillow)' }
+& $cl /nologo /c /O2 /GS- /Zl /W3 "/I$root\src" "/Fo$out\art.obj" "$out\art.c"
+if ($LASTEXITCODE) { throw 'Errore in art.c' }
+$objs += "$out\art.obj"
+
+# immagini delle pagine web (stb_image)
+& $cl /nologo /c /O2 /GS- /Gs1000000 /Zl /w /X "/I$ssl\compat" "/I$vcinc" "/Fo$out\img.obj" "$root\src\img.c"
+if ($LASTEXITCODE) { throw 'Errore in img.c' }
+$objs += "$out\img.obj"
+
+# lezioni dell'app Codice (le soluzioni vengono controllate)
+python -I "$root\tools\lessons2c.py" "$root\lessons" "$out\lessons.c"
+if ($LASTEXITCODE) { throw 'Errore nelle lezioni' }
+& $cl /nologo /c /O2 /GS- /Zl /W3 "/I$root\src" "/Fo$out\lessons.obj" "$out\lessons.c"
+if ($LASTEXITCODE) { throw 'Errore in lessons.c' }
+$objs += "$out\lessons.obj"
 
 & "$bin\link.exe" /nologo /SUBSYSTEM:EFI_APPLICATION /ENTRY:efi_main /NODEFAULTLIB "/OUT:$out\BOOTX64.EFI" $objs
 if ($LASTEXITCODE) { throw 'Errore nel link' }

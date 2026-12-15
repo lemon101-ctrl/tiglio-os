@@ -24,7 +24,7 @@ PUBLIC priv_start, priv_end, spia_start, spia_end
 ciao_start LABEL BYTE
         SAY     ciao_msg, 24
         QUIT
-ciao_msg db "Ciao da un programma! :)"
+ciao_msg db "Hello from a program! :)"
 ciao_end LABEL BYTE
 
 crash_start LABEL BYTE
@@ -32,14 +32,14 @@ crash_start LABEL BYTE
         mov     eax, 100000h            ; memoria del kernel
         mov     qword ptr [rax], 0
         QUIT
-crash_msg db "Provo a scrivere nel kernel..."
+crash_msg db "Trying to write the kernel... "
 crash_end LABEL BYTE
 
 priv_start LABEL BYTE
         SAY     priv_msg, 30
         cli                             ; istruzione riservata al kernel
         QUIT
-priv_msg db "Provo a fermare il computer..."
+priv_msg db "Trying to halt the computer..."
 priv_end LABEL BYTE
 
 spia_start LABEL BYTE
@@ -49,7 +49,7 @@ spia_start LABEL BYTE
         mov     eax, 1
         int     80h
         QUIT
-spia_msg db "Chiedo di leggere il kernel..."
+spia_msg db "Asking to read the kernel...  "
 spia_end LABEL BYTE
 
 END

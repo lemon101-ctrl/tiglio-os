@@ -1,0 +1,24 @@
+level: 3
+title: La somma | The sum
+expect: output 55
+== it
+Una variabile puo' raccogliere un totale: ogni giro aggiungi qualcosa.
+
+ESERCIZIO
+Somma i numeri da 1 a 10 e mostra solo il totale.
+== en
+A variable can collect a total: add something on every turn.
+
+EXERCISE
+Add the numbers from 1 to 10 and show only the total.
+== code
+s = 0
+show s
+== solution
+s = 0
+n = 0
+repeat 10
+  n = n + 1
+  s = s + n
+end
+show s

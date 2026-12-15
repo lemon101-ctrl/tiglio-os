@@ -1,22 +1,24 @@
 /* Stringhe, memoria e file system in RAM. SPDX-License-Identifier: MIT */
 #include "tiglio.h"
 
-#pragma function(memset, memcpy)
+#pragma function(memset, memcpy, memmove, memcmp, strlen)
 
 File fs[FS_FILES];
+int lang_it = 0;
+
+void __movsb(unsigned char *, unsigned char const *, unsigned __int64);
+void __stosb(unsigned char *, unsigned char, unsigned __int64);
+#pragma intrinsic(__movsb, __stosb)
 
 void *memset(void *d, int c, unsigned __int64 n)
 {
-    volatile u8 *p = d;
-    while (n--) *p++ = (u8)c;
+    __stosb(d, (u8)c, n);
     return d;
 }
 
 void *memcpy(void *d, const void *s, unsigned __int64 n)
 {
-    volatile u8 *p = d;
-    const u8 *q = s;
-    while (n--) *p++ = *q++;
+    __movsb(d, s, n);
     return d;
 }
 
@@ -66,4 +68,29 @@ File *fs_create(const char *name)
             return &fs[i];
         }
     return 0;
+}
+
+/* Servono a BearSSL. */
+void *memmove(void *d, const void *s, unsigned __int64 n)
+{
+    volatile u8 *to = d;
+    const u8 *from = s;
+    if ((const u8 *)d <= from) while (n--) *to++ = *from++;
+    else while (n--) to[n] = from[n];
+    return d;
+}
+
+int memcmp(const void *a, const void *b, unsigned __int64 n)
+{
+    const u8 *x = a, *y = b;
+    for (; n; n--, x++, y++)
+        if (*x != *y) return *x - *y;
+    return 0;
+}
+
+unsigned __int64 strlen(const char *s)
+{
+    unsigned __int64 n = 0;
+    while (((volatile const char *)s)[n]) n++;
+    return n;
 }
