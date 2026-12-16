@@ -114,8 +114,15 @@ int html_stylesheets(const char *p, const char *base, char urls[][URL_MAX], int 
             char rel[32], href[URL_MAX], media[48];
             attribute(p + 1, end, "rel", rel, sizeof(rel));
             attribute(p + 1, end, "media", media, sizeof(media));
-            if (starts(rel, "stylesheet") && !starts(media, "print") && attribute(p + 1, end, "href", href, URL_MAX) && href[0])
-                url_absolute(urls[n++], base, href);
+            if (starts(rel, "stylesheet") && !starts(media, "print") && attribute(p + 1, end, "href", href, URL_MAX) && href[0]) {
+                /* temi ad alto contrasto e per daltonici: non servono. Quelli scuri si tengono,
+                   perche' alcune parti (come l'intestazione di GitHub) li usano anche col tema chiaro */
+                int k, skip = 0;
+                for (k = 0; href[k]; k++)
+                    if (starts(href + k, "high_contrast") || starts(href + k, "high-contrast") ||
+                        starts(href + k, "colorblind") || starts(href + k, "tritanopia")) skip = 1;
+                if (!skip) url_absolute(urls[n++], base, href);
+            }
         }
     return n;
 }
@@ -260,6 +267,18 @@ static int top_is(const char *name)
 }
 
 /* Chiude gli elementi aperti fino al piu' vicino "name" (compreso), senza passare per "stop". */
+/* <li> chiude solo un <li> della stessa lista: si ferma a ul, ol e menu */
+static void close_li(void)
+{
+    u32 h = hash_name("li", 2, 1), u = hash_name("ul", 2, 1), o = hash_name("ol", 2, 1), m = hash_name("menu", 4, 1);
+    int i;
+    for (i = sp - 1; i > 1; i--) {
+        u32 t = N[stk[i]].tagh;
+        if (t == h) { sp = i; return; }
+        if (t == u || t == o || t == m) return;
+    }
+}
+
 static void close_to(const char *name, const char *stop)
 {
     u32 h = hash_name(name, str_len(name), 1), s1 = stop ? hash_name(stop, str_len(stop), 1) : 0;
@@ -287,9 +306,48 @@ static int number(const char *s)
     return v > 5000 ? 5000 : v;
 }
 
+static int css_display;
+
+/* Gli attributi brevi dell'elemento, per i selettori [nome=valore]: "nome\1valore\0...\0" nel pool */
+static int record_attrs(const char *tag, const char *end)
+{
+    char buf[900];
+    int o = 0;
+    const char *p = tag;
+    while (p < end && *p != ' ' && *p != '\n' && *p != '\t' && *p != '\r') p++;
+    while (p < end) {
+        const char *key, *ke, *v = 0, *ve = 0;
+        char quote = 0;
+        while (p < end && (*p == ' ' || *p == '\n' || *p == '\r' || *p == '\t' || *p == '/')) p++;
+        if (p >= end) break;
+        key = p;
+        while (p < end && *p != '=' && *p != ' ' && *p != '\n' && *p != '\t' && *p != '\r' && *p != '/') p++;
+        ke = p;
+        if (p < end && *p == '=') {
+            p++;
+            if (p < end && (*p == '"' || *p == '\'')) quote = *p++;
+            v = p;
+            while (p < end && (quote ? *p != quote : *p != ' ' && *p != '\n' && *p != '\t' && *p != '\r')) p++;
+            ve = p;
+            if (quote && p < end) p++;
+        }
+        if (ke == key) { p++; continue; }
+        if (ke - key > 40 || (v && ve - v > 120) || (ke - key == 5 && starts(key, "style")) || starts(key, "data-hydro") ||
+            (ke - key == 1 && *key == 'd') || starts(key, "srcset")) continue;
+        if (o + (ke - key) + (v ? ve - v : 0) + 4 >= (int)sizeof(buf)) break;
+        { int k; for (k = 0; k < ke - key; k++) buf[o++] = lower(key[k]); }
+        buf[o++] = 1;
+        if (v) { memcpy(buf + o, v, ve - v); o += (int)(ve - v); }
+        buf[o++] = 0;
+    }
+    if (!o) return 0;
+    buf[o++] = 0;
+    return pool_str(buf, o - 1);
+}
+
 static void open_element(const char *tag, const char *end, const char *base, int closing_slash)
 {
-    char name[16], cls[200], id[48], style[420], value[URL_MAX];
+    char name[16], cls[1400], id[48], style[420], value[URL_MAX];
     int nl = 0, n, parent, tg, i;
     const char *q;
 
@@ -301,7 +359,7 @@ static void open_element(const char *tag, const char *end, const char *base, int
 
     /* chiusure implicite */
     if (in_names(name, nl, " address article aside blockquote div dl fieldset footer form h1 h2 h3 h4 h5 h6 header hr main nav ol p pre section table ul li dd dt ") && top_is("p")) sp--;
-    if (tg == T_LI) { close_to("li", "ul"); close_to("li", "ol"); }
+    if (tg == T_LI) close_li();
     else if (ieq(name, nl, "dt") || ieq(name, nl, "dd")) { close_to("dt", "dl"); close_to("dd", "dl"); }
     else if (tg == T_TR) close_to("tr", "table");
     else if (tg == T_TD || tg == T_TH) { close_to("td", "tr"); close_to("th", "tr"); }
@@ -319,7 +377,7 @@ static void open_element(const char *tag, const char *end, const char *base, int
         while (*q == ' ' || *q == '\n' || *q == '\t') q++;
         b = q;
         while (*q && *q != ' ' && *q != '\n' && *q != '\t') q++;
-        if (q > b && N[n].ncls < 8) N[n].cls[N[n].ncls++] = hash_name(b, (int)(q - b), 0);
+        if (q > b && N[n].ncls < 24) N[n].cls[N[n].ncls++] = hash_name(b, (int)(q - b), 0);
     }
     attribute(tag, end, "id", id, sizeof(id));
     if (id[0]) N[n].idh = hash_name(id, str_len(id), 0);
@@ -346,7 +404,11 @@ static void open_element(const char *tag, const char *end, const char *base, int
             append(hint, "px;", sizeof(hint));
         }
     }
-    cascade(n, hint, str_len(hint), style, str_len(style));
+    N[n].attrs = record_attrs(tag, end);
+    if (hint[0]) N[n].hint_at = pool_str(hint, str_len(hint));
+    if (style[0]) N[n].style_at = pool_str(style, str_len(style));
+    cascade(n, hint, str_len(hint), N[n].style_at ? P + N[n].style_at : "", N[n].style_at ? str_len(P + N[n].style_at) : 0);
+    css_display = N[n].st.display;
 
     /* contenuti che le pagine nascondono con menu a tendina o per i lettori di schermo */
     for (q = cls; *q; q++)
@@ -402,7 +464,24 @@ static void open_element(const char *tag, const char *end, const char *base, int
             if (text) add_text(n, text, str_len(text));
         }
     }
+    if (N[n].st.display == D_NONE && css_display != D_NONE) N[n].pad |= 1;   /* nascosto da qui, non dal CSS */
+    if (tg == T_INPUT) N[n].pad |= 2;
     if (!is_void(name, nl) && !closing_slash && sp < DEPTH) stk[sp++] = n;
+}
+
+/* Secondo giro della cascata, a pagina intera: :last-child e simili guardano i fratelli che vengono dopo. */
+static void recascade(void)
+{
+    int n;
+    cascade(1, "", 0, "", 0);
+    N[1].st.display = D_BLOCK;
+    for (n = 2; n < nnodes; n++) {
+        Node *nd = &N[n];
+        if (nd->kind != K_ELEM || (nd->pad & 2)) continue;
+        cascade(n, nd->hint_at ? P + nd->hint_at : "", nd->hint_at ? str_len(P + nd->hint_at) : 0,
+                nd->style_at ? P + nd->style_at : "", nd->style_at ? str_len(P + nd->style_at) : 0);
+        if ((nd->pad & 1) || (nd->tag == T_IMG && nd->img < 0)) nd->st.display = D_NONE;
+    }
 }
 
 static void close_element(const char *tag)
@@ -560,9 +639,12 @@ void doc_build(Doc *d, const char *html, const char *base, int width)
     P[0] = 0;
     view_w = width;
     inline_styles(html);
+    css_media_eval();
     build_dom(html, base);
+    if (css_late) recascade();
     s->nnodes = nnodes;
     s->plen = plen;
+    s->css_gen = css_gen;
     d->dom = s;
     d->page_bg = 0xffffff;
     h = N[1].first;
@@ -584,5 +666,6 @@ void doc_layout(Doc *d, int width)
     nnodes = s->nnodes;
     plen = s->plen;
     view_w = width;
+    if (s->css_gen == css_gen && css_media_eval()) recascade();    /* la finestra ha passato un limite delle @media */
     layout_root(d, width);
 }

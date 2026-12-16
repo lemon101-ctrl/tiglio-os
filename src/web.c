@@ -8,7 +8,7 @@
 #define MSS_OUT    1400
 #define MAX_TABS   4
 #define TAB_W      210
-#define MAX_SHEETS 5
+#define MAX_SHEETS 24
 
 static char page[PAGE_MAX + 1];
 static int page_len;
@@ -227,6 +227,32 @@ static void next_sheet(void)
     } else show_page();
 }
 
+/* Transfer-Encoding: chunked -> corpo intero, sul posto. Ritorna la nuova lunghezza. */
+static int dechunk(char *b, int n)
+{
+    int r = 0, w = 0;
+    for (;;) {
+        int size = 0, d;
+        while (r < n) {
+            char c = b[r];
+            d = c >= '0' && c <= '9' ? c - '0' : c >= 'a' && c <= 'f' ? c - 'a' + 10 : c >= 'A' && c <= 'F' ? c - 'A' + 10 : -1;
+            if (d < 0) break;
+            size = size * 16 + d;
+            r++;
+        }
+        while (r < n && b[r] != '\n') r++;     /* estensioni e fine riga */
+        r++;
+        if (size <= 0 || r >= n) break;
+        if (size > n - r) size = n - r;
+        memmove(b + w, b + r, size);
+        w += size;
+        r += size;
+        while (r < n && (b[r] == '\r' || b[r] == '\n')) r++;
+    }
+    b[w] = 0;
+    return w;
+}
+
 static void finish(void)
 {
     char *body, *p;
@@ -244,6 +270,10 @@ static void finish(void)
     body[2] = 0;
     body += 4;
     n = page_len - (int)(body - page);
+    {                                           /* alcuni server mandano a pezzi anche a HTTP/1.0 */
+        char te[32];
+        if (header_get("transfer-encoding", te, sizeof(te)) && starts(te, "chunked")) n = dechunk(body, n);
+    }
 
     if (code >= 300 && code < 400) {
         for (p = page; *p; p++)
@@ -291,6 +321,8 @@ static void finish(void)
         memcpy(html, body, n);
         html[n] = 0;
         css_reset();
+        view_w = view_width;                    /* le @media guardano la larghezza vera */
+        view_h = view_height;
         sheet_count = html_stylesheets(html, job_tab->current, sheets, MAX_SHEETS);
         sheet_next = 0;
         next_sheet();

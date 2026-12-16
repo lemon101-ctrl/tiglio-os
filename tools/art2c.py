@@ -7,7 +7,8 @@ import sys
 from PIL import Image, ImageDraw, ImageFont
 
 FONTS = [("NotoSans-Regular.ttf", 13), ("NotoSans-Regular.ttf", 15), ("NotoSans-Bold.ttf", 14),
-         ("NotoSans-Bold.ttf", 20), ("NotoSans-Bold.ttf", 34), ("DejaVuSansMono.ttf", 15)]
+         ("NotoSans-Bold.ttf", 20), ("NotoSans-Bold.ttf", 34), ("DejaVuSansMono.ttf", 15),
+         ("NotoSans-Italic.ttf", 15), ("NotoSerif-Regular.ttf", 22), ("NotoSerif-Regular.ttf", 29)]
 STORE_APPS = ["bounce", "catch", "counter", "dice", "dodge", "fireworks", "guess", "pong",
               "reaction", "sketch", "stopwatch", "trail"]
 SIZES = [56, 44, 24]

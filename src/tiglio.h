@@ -41,7 +41,7 @@ typedef struct { const Glyph *glyphs; const u8 *pixels; int line; } Font;
 extern const Font fonts[];                  /* generati da tools/art2c.py */
 extern const u32 *const icon_art[3];
 extern const u8 *const glyph_art, *const cursor_art[4];
-enum { F_SMALL, F_BODY, F_BOLD, F_TITLE, F_HERO, F_MONO };
+enum { F_SMALL, F_BODY, F_BOLD, F_TITLE, F_HERO, F_MONO, F_ITALIC, F_SERIF, F_SERIF_BIG };
 enum { G_CLOSE, G_BACK, G_FORWARD, G_RELOAD, G_LOCK, G_PLUS, G_SEARCH, G_TRASH };
 void gfx_init(BootInfo *bi);
 void gfx_flip(void);

@@ -10,6 +10,7 @@
 typedef struct { int x0, w, y, align, prev_mb, open, lx, lw, cx, first, lh, pend, floats; } Flow;
 
 static int fl_lx, fl_lb, fl_rx, fl_rb;          /* float: bordo destro dei sinistri, fondo, bordo sinistro dei destri, fondo */
+static int fl_placed;                           /* quanti float sono stati messi finora */
 static int cur_link, last_mb, flow_trail;
 static u32 cur_under;
 static int arena[ARENA], arena_top;
@@ -20,6 +21,7 @@ static int flow_children(int n, int x0, int y0, int w);
 static int layout_flex(int n, int x, int y, int w);
 static int layout_table(int n, int x, int y, int w);
 static int outer_mc(int c, int cap);
+static void shift_items(int i0, int i1, int dy);
 static int mc_children(int n, int cap);
 static void walk(Flow *f, int n);
 
@@ -30,6 +32,7 @@ static int imin(int a, int b) { return a < b ? a : b; }
 
 static int len_px(Len l, int base)
 {
+    if (l.k == 4) return (int)((long long)base * (short)(l.v & 0xffff) / 10000) + (l.v >> 16);   /* calc(% + px) */
     return l.k == 1 ? l.v : l.k == 2 ? (int)((long long)base * l.v / 10000) : 0;
 }
 
@@ -59,6 +62,9 @@ static int pool_text(const char *s, int n)
 static int font_of(const Style *s)
 {
     if (s->mono) return F_MONO;
+    if (s->serif && !s->bold && s->fsize >= 25) return F_SERIF_BIG;     /* titoli con le grazie */
+    if (s->serif && !s->bold && s->fsize >= 19) return F_SERIF;
+    if (s->italic && !s->bold && s->fsize >= 14 && s->fsize <= 18) return F_ITALIC;
     if (s->fsize >= 31) return F_HERO;
     if (s->fsize >= 22) return F_TITLE;
     if (s->fsize <= 13) return F_SMALL;
@@ -98,7 +104,7 @@ static void image_size(int n, int cap, int *pw, int *ph)
     Style *st = &nd->st;
     Image *im = nd->img >= 0 ? &D->images[nd->img] : 0;
     int loaded = im && im->pixels, nw = loaded ? im->w : 0, nh = loaded ? im->h : 0, w = 0, h = 0, m;
-    if (st->width.k == 1 || st->width.k == 2) w = len_px(st->width, cap);
+    if (st->width.k == 1 || st->width.k == 2 || st->width.k == 4) w = len_px(st->width, cap);
     else if (nd->wattr) w = nd->wattr;
     if (st->height.k == 1) h = st->height.v;
     if (!h && !loaded && nd->hattr) h = nd->hattr;
@@ -130,11 +136,11 @@ static int mc_text(int c, const Style *st)
         return imax(best, line);
     }
     while (i < len) {
-        int j;
-        while (i < len && (t[i] == ' ' || t[i] == '\n' || t[i] == '\t' || t[i] == '\r')) i++;
-        if (i >= len) break;
+        int j, space = 0;
+        while (i < len && (t[i] == ' ' || t[i] == '\n' || t[i] == '\t' || t[i] == '\r')) { i++; space = 1; }
+        if (i >= len) { if (space) w += sw; break; }   /* anche un testo di soli spazi separa due parole */
         for (j = i; j < len && t[j] != ' ' && t[j] != '\n' && t[j] != '\t' && t[j] != '\r'; j++) ;
-        w += (first ? 0 : sw) + word_w(t + i, j - i, font);
+        w += (space ? sw : 0) + word_w(t + i, j - i, font);   /* gli spazi tra un pezzo e l'altro contano */
         first = 0;
         i = j;
     }
@@ -151,9 +157,15 @@ static int outer_from_width(int c, Len l, int base)
 
 static int mc_row(int n, int cap)               /* somma degli elementi di una riga */
 {
-    int c, sum = 0, k = 0;
+    int c, sum = 0, k = 0, i;
     for (c = N[n].first; c; c = N[c].next) {
-        if (N[c].kind != K_ELEM || gone(&N[c].st)) continue;
+        if (N[c].kind == K_TEXT) {                /* testo dentro un flex: si impagina come un blocco */
+            for (i = 0; i < N[c].tlen; i++)
+                if (P[N[c].text + i] != ' ' && P[N[c].text + i] != '\n' && P[N[c].text + i] != '\t' && P[N[c].text + i] != '\r')
+                    return mc_children(n, cap);
+            continue;
+        }
+        if (gone(&N[c].st)) continue;
         sum += outer_mc(c, cap);
         k++;
     }
@@ -197,6 +209,7 @@ static int table_cols(int n, int cap, int *colw)
 static int mc_table(int n, int cap)
 {
     int colw[MAXC], nc = table_cols(n, cap, colw), i, sum = 0;
+    if (!nc) return mc_children(n, cap);          /* tabella senza righe: una cella implicita */
     for (i = 0; i < nc; i++) sum += colw[i];
     return sum;
 }
@@ -216,7 +229,7 @@ static int mc_children(int n, int cap)
             best = imax(best, outer_mc(c, cap));
             continue;
         }
-        if (st->display == D_INLINE) run += mc_children(c, cap) + st->padding[1] + st->padding[3];
+        if (st->display == D_INLINE) run += mc_children(c, cap) + st->padding[1] + st->padding[3] + st->margin[1] + st->margin[3] + st->border[1] + st->border[3];
         else run += outer_mc(c, cap);
     }
     return imax(best, run);
@@ -442,19 +455,46 @@ static void place_float(Flow *f, int c)
     if (st->flt == 1) { fl_lx = x + ow; fl_lb = imax(y + outer, y < fl_lb ? fl_lb : 0); }
     else { fl_rx = x; fl_rb = imax(y + outer, y < fl_rb ? fl_rb : 0); }
     f->floats++;
+    fl_placed++;
+}
+
+/* Contenitori che racchiudono i propri float (CSS: block formatting context).
+   Gli altri blocchi lasciano che un float scorra accanto ai fratelli che seguono. */
+static int is_bfc(int n)
+{
+    const Style *st = &N[n].st;
+    int d = st->display, pd = N[n].parent ? N[N[n].parent].st.display : D_BLOCK;
+    if (n <= 1 || N[n].tag == T_HTML || N[n].tag == T_BODY || N[n].tag == T_TD || N[n].tag == T_TH) return 1;
+    if (st->flt || st->bfc) return 1;
+    if (d != D_BLOCK && d != D_LI) return 1;
+    return pd == D_FLEX || pd == D_IFLEX || pd == D_GRID || pd == D_IGRID || pd == D_ROW;
 }
 
 static void flow_block_child(Flow *f, int c)
 {
     Style *st = &N[c].st;
-    int mt, gap, h;
+    int mt, gap, h, x = f->x0, w = f->w;
     flush_line(f);
     if ((st->clear & 1) && f->y < fl_lb) f->y = fl_lb;
     if ((st->clear & 2) && f->y < fl_rb) f->y = fl_rb;
     mt = st->margin[0];
     gap = f->prev_mb >= 0 && mt >= 0 ? imax(f->prev_mb, mt) : f->prev_mb + mt;
     f->y += gap;
-    h = layout_block(c, f->x0, f->y, f->w, -1, 0);
+    if (is_bfc(c) && ((f->y < fl_lb && fl_lx > f->x0) || (f->y < fl_rb && fl_rx < f->x0 + f->w))) {
+        /* tabelle, flex e overflow non passano sotto un float: si mettono accanto, o sotto se non c'e' posto */
+        int need = imin(outer_mc(c, f->w), f->w / 2), lx, rx;
+        for (;;) {
+            lx = f->x0;
+            rx = f->x0 + f->w;
+            if (f->y < fl_lb && fl_lx > lx) lx = fl_lx;
+            if (f->y < fl_rb && fl_rx < rx) rx = fl_rx;
+            if (rx - lx >= need || (f->y >= fl_lb && f->y >= fl_rb)) break;
+            f->y = f->y < fl_lb && (f->y >= fl_rb || fl_lb < fl_rb) ? fl_lb : fl_rb;
+        }
+        x = lx;
+        w = rx - lx;
+    }
+    h = layout_block(c, x, f->y, w, -1, 0);
     f->y += h;
     f->prev_mb = last_mb;
 }
@@ -475,9 +515,11 @@ static void walk(Flow *f, int n)
             continue;
         }
         if (st->display == D_INLINE) {
-            int save = cur_link;
+            int save = cur_link, lead = st->margin[3] + st->padding[3] + st->border[3], tail = st->margin[1] + st->padding[1] + st->border[1];
             if (nd->link) cur_link = nd->link;
+            if (lead > 0) { if (!f->open) begin_line(f); f->cx += lead; }
             walk(f, c);
+            if (tail > 0 && f->open) f->cx += tail;
             cur_link = save;
         } else if (inline_level(st->display)) put_iblock(f, c);
         else flow_block_child(f, c);
@@ -487,7 +529,8 @@ static void walk(Flow *f, int n)
 static int flow_children(int n, int x0, int y0, int w)
 {
     Flow f;
-    int s_lx = fl_lx, s_lb = fl_lb, s_rx = fl_rx, s_rb = fl_rb;
+    int s_lx = fl_lx, s_lb = fl_lb, s_rx = fl_rx, s_rb = fl_rb, bfc = is_bfc(n), placed = fl_placed;
+    if (bfc) fl_lx = fl_lb = fl_rx = fl_rb = 0;        /* i float di fuori non entrano */
     memset(&f, 0, sizeof(f));
     f.x0 = x0;
     f.w = w < 1 ? 1 : w;
@@ -495,11 +538,13 @@ static int flow_children(int n, int x0, int y0, int w)
     f.align = N[n].st.align;
     walk(&f, n);
     flush_line(&f);
-    if (f.floats) {                                     /* il contenitore racchiude i suoi float */
-        if (fl_lb > f.y) f.y = fl_lb;
-        if (fl_rb > f.y) f.y = fl_rb;
+    if (bfc) {                                          /* il contenitore racchiude i suoi float */
+        if (fl_placed != placed) {
+            if (fl_lb > f.y) f.y = fl_lb;
+            if (fl_rb > f.y) f.y = fl_rb;
+            f.prev_mb = 0;
+        }
         fl_lx = s_lx; fl_lb = s_lb; fl_rx = s_rx; fl_rb = s_rb;
-        f.prev_mb = 0;
     }
     flow_trail = f.prev_mb;
     return f.y - y0;
@@ -513,6 +558,173 @@ static void shift_items(int i0, int i1, int dy)
     if (!dy) return;
     for (i = i0; i < i1 && i < D->count; i++) D->items[i].y += dy;
 }
+
+/* ---------- griglia CSS ---------- */
+
+#define GR_MAX 24
+
+static int layout_grid(int n, int *kid0, int nk, int x, int y, int w)
+{
+    Style *st = &N[n].st;
+    const GridTpl *tp = st->gtpl ? grid_tpl(st->gtpl - 1) : 0;
+    int top = arena_top, gap = st->gap, rgap = st->rgap, ncols, nrows = 0, i, k, r, c;
+    int colw[GR_MAX], colx[GR_MAX], rowh[GR_MAX], rowy[GR_MAX + 1];
+    int *kid = arena + arena_top, *r0, *c0, *r1, *c1, *hh, *i0, *i1, *bgi;
+    u8 used[GR_MAX][GR_MAX];
+    if (arena_top + 120 * 9 >= ARENA) return 0;
+    arena_top += 120 * 9;
+    r0 = kid + 120; c0 = r0 + 120; r1 = c0 + 120; c1 = r1 + 120; hh = c1 + 120; i0 = hh + 120; i1 = i0 + 120; bgi = i1 + 120;
+    for (i = 0; i < nk; i++) kid[i] = kid0[i];
+
+    /* colonne */
+    if (st->gmin) {
+        ncols = (w + gap) / (st->gmin + gap);
+        if (ncols < 1) ncols = 1;
+        if (ncols > 12) ncols = 12;
+    } else ncols = st->ncols ? st->ncols : 1;
+    if (tp && tp->cols > ncols) ncols = tp->cols;
+    if (ncols > GR_MAX) ncols = GR_MAX;
+    memset(used, 0, sizeof(used));
+
+    /* posizionamento: prima le aree con nome e le linee esplicite, poi il resto in ordine */
+    for (i = 0; i < nk; i++) {
+        Style *cs = &N[kid[i]].st;
+        r0[i] = c0[i] = -1;
+        if (tp && cs->garea) {
+            int a = 99, b = 99, e1 = -1, e2 = -1;
+            for (r = 0; r < tp->rows; r++)
+                for (c = 0; c < tp->cols; c++)
+                    if (tp->name[r][c] == cs->garea) { a = imin(a, r); b = imin(b, c); e1 = imax(e1, r); e2 = imax(e2, c); }
+            if (e1 >= 0) { r0[i] = a; c0[i] = b; r1[i] = e1 + 1; c1[i] = e2 + 1; }
+            else { kid[i] = -kid[i]; continue; }        /* area che non esiste: l'elemento sparisce dalla griglia */
+        } else if (cs->gcs || cs->grs) {
+            int lines = ncols + 1;
+            int a = cs->gcs > 0 ? cs->gcs - 1 : cs->gcs < 0 ? lines + cs->gcs : 0;
+            int b = cs->gce > 0 ? cs->gce - 1 : cs->gce < 0 ? lines + cs->gce : a + (cs->gcspan ? cs->gcspan : 1);
+            if (a < 0) a = 0;
+            if (a >= ncols) a = ncols - 1;
+            if (b <= a) b = a + 1;
+            if (b > ncols) b = ncols;
+            c0[i] = a; c1[i] = b;
+            if (cs->grs > 0) { r0[i] = cs->grs - 1; r1[i] = cs->gre > 0 ? cs->gre - 1 : r0[i] + (cs->grspan ? cs->grspan : 1); }
+            if (r0[i] >= 0 && r1[i] <= r0[i]) r1[i] = r0[i] + 1;
+        }
+        if (r0[i] >= GR_MAX - 1) r0[i] = GR_MAX - 2;
+        if (r0[i] >= 0) {
+            if (r1[i] > GR_MAX) r1[i] = GR_MAX;
+            for (r = r0[i]; r < r1[i]; r++) for (c = c0[i]; c < c1[i]; c++) used[r][c] = 1;
+        }
+    }
+    {
+        int cr = 0, cc = 0;
+        for (i = 0; i < nk; i++) {
+            Style *cs;
+            int span;
+            if (kid[i] < 0 || r0[i] >= 0) continue;
+            cs = &N[kid[i]].st;
+            if (c0[i] >= 0) {                           /* colonna fissa, riga libera */
+                for (r = 0; r < GR_MAX - 1; r++) {
+                    for (c = c0[i]; c < c1[i] && !used[r][c]; c++) ;
+                    if (c == c1[i]) break;
+                }
+                r0[i] = r; r1[i] = r + 1;
+            } else {
+                span = cs->gcspan ? imin(cs->gcspan, ncols) : 1;
+                for (;;) {
+                    if (cc + span > ncols) { cc = 0; cr++; }
+                    if (cr >= GR_MAX - 1) break;
+                    for (c = cc; c < cc + span && !used[cr][c]; c++) ;
+                    if (c == cc + span) break;
+                    cc++;
+                }
+                if (cr >= GR_MAX - 1) cr = GR_MAX - 2;
+                r0[i] = cr; r1[i] = cr + 1; c0[i] = cc; c1[i] = cc + span;
+                cc += span;
+            }
+            for (r = r0[i]; r < r1[i]; r++) for (c = c0[i]; c < c1[i]; c++) used[r][c] = 1;
+        }
+    }
+    for (i = 0; i < nk; i++) if (kid[i] > 0) nrows = imax(nrows, r1[i]);
+    if (tp) nrows = imax(nrows, tp->rows);
+    if (nrows > GR_MAX) nrows = GR_MAX;
+
+    /* larghezze: fisse, poi secondo il contenuto, poi minmax(0, px), poi le frazioni */
+    {
+        int fixed = gap * (ncols - 1), frs = 0, rem;
+        for (c = 0; c < ncols; c++) {
+            Len l = c < st->ncols ? st->gcol[c] : (Len){0, 0};
+            if (st->gmin) { colw[c] = (w - gap * (ncols - 1)) / ncols; continue; }
+            if (!l.k) { l.k = 5; l.v = 1; }               /* colonna implicita: auto */
+            colw[c] = -l.k;                             /* da decidere */
+            if (l.k == 1 || l.k == 2 || l.k == 4) { colw[c] = len_px(l, w); fixed += colw[c]; }
+        }
+        if (!st->gmin) {
+            int autos = 0;
+            for (c = 0; c < ncols; c++) {                   /* secondo il contenuto */
+                if (colw[c] != -5) continue;
+                if (c >= st->ncols || st->gcol[c].v) autos++;
+                colw[c] = 0;
+                for (i = 0; i < nk; i++)
+                    if (kid[i] > 0 && c0[i] == c && c1[i] == c + 1) colw[c] = imax(colw[c], outer_mc(kid[i], w));
+                if (colw[c] > w - fixed) colw[c] = imax(0, w - fixed);
+                fixed += colw[c];
+            }
+            for (c = 0; c < ncols; c++) {
+                if (colw[c] != -6) continue;
+                colw[c] = imin(st->gcol[c].v, imax(0, w - fixed));
+                fixed += colw[c];
+            }
+            for (c = 0; c < ncols; c++) if (colw[c] == -3) frs += c < st->ncols && st->gcol[c].k == 3 ? st->gcol[c].v : 100;
+            rem = imax(0, w - fixed);
+            for (c = 0; c < ncols; c++)
+                if (colw[c] == -3) colw[c] = frs ? (int)((long long)rem * (c < st->ncols && st->gcol[c].k == 3 ? st->gcol[c].v : 100) / frs) : 0;
+            if (!frs && autos && rem > 0)                   /* le colonne auto si allargano nello spazio libero */
+                for (c = 0; c < ncols; c++)
+                    if ((c >= st->ncols || (st->gcol[c].k == 5 && st->gcol[c].v)) ) colw[c] += rem / autos;
+        }
+        colx[0] = x;
+        for (c = 1; c < ncols; c++) colx[c] = colx[c - 1] + colw[c - 1] + gap;
+    }
+
+    /* ogni elemento al suo posto, con y provvisoria 0 */
+    for (i = 0; i < nk; i++) {
+        Style *cs;
+        int s_lx = fl_lx, s_lb = fl_lb, s_rx = fl_rx, s_rb = fl_rb, cw, b;
+        if (kid[i] < 0) continue;
+        cs = &N[kid[i]].st;
+        cw = colx[c1[i] - 1] + colw[c1[i] - 1] - colx[c0[i]];
+        fl_lx = fl_lb = fl_rx = fl_rb = 0;
+        i0[i] = D->count;
+        hh[i] = layout_block(kid[i], colx[c0[i]], cs->margin[0], w, imax(cw, 1), &b) + cs->margin[0] + cs->margin[2];
+        i1[i] = D->count;
+        bgi[i] = b;
+        fl_lx = s_lx; fl_lb = s_lb; fl_rx = s_rx; fl_rb = s_rb;
+    }
+    /* altezze delle righe: prima chi occupa una riga sola, poi chi ne occupa piu' d'una */
+    for (r = 0; r < nrows; r++) rowh[r] = 0;
+    for (i = 0; i < nk; i++) if (kid[i] > 0 && r1[i] == r0[i] + 1) rowh[r0[i]] = imax(rowh[r0[i]], hh[i]);
+    for (i = 0; i < nk; i++)
+        if (kid[i] > 0 && r1[i] > r0[i] + 1) {
+            int have = rgap * (r1[i] - r0[i] - 1);
+            for (r = r0[i]; r < r1[i]; r++) have += rowh[r];
+            if (hh[i] > have) rowh[r1[i] - 1] += hh[i] - have;
+        }
+    rowy[0] = y;
+    for (r = 0; r < nrows; r++) rowy[r + 1] = rowy[r] + rowh[r] + (rowh[r] ? rgap : 0);
+    for (i = 0; i < nk; i++) {
+        int area_h;
+        if (kid[i] < 0) continue;
+        area_h = rowy[r1[i]] - rowy[r0[i]] - (rowh[r1[i] - 1] ? rgap : 0);
+        shift_items(i0[i], i1[i], rowy[r0[i]]);
+        if (bgi[i] >= 0 && N[kid[i]].st.height.k == 0 && st->items == 0)
+            D->items[bgi[i]].h = area_h - N[kid[i]].st.margin[0] - N[kid[i]].st.margin[2];
+        else if (st->items == 1) shift_items(i0[i], i1[i], (area_h - hh[i]) / 2);
+        else if (st->items == 2) shift_items(i0[i], i1[i], area_h - hh[i]);
+    }
+    arena_top = top;
+    return imax(0, rowy[nrows] - y - (nrows && rowh[nrows - 1] ? rgap : 0));
+}
+
 
 static int layout_flex(int n, int x, int y, int w)
 {
@@ -538,44 +750,8 @@ static int layout_flex(int n, int x, int y, int w)
     if (st->dir == 1 && !grid && st->display != D_ROW) { arena_top = top; return flow_children(n, x, y, w); }
 
     if (grid) {
-        int fixed = 0, frs = 0, rem;
-        if (st->gmin) {
-            ncols = (w + gap) / (st->gmin + gap);
-            if (ncols < 1) ncols = 1;
-            if (ncols > 12) ncols = 12;
-            for (i = 0; i < ncols; i++) colw[i] = (w - gap * (ncols - 1)) / ncols;
-        } else if (st->ncols) {
-            ncols = st->ncols;
-            for (i = 0; i < ncols; i++) {
-                if (st->gcol[i].k == 3) frs += st->gcol[i].v;
-                else if (st->gcol[i].k) { colw[i] = len_px(st->gcol[i], w); fixed += colw[i]; }
-                else { colw[i] = 0; frs += 100; st->gcol[i].k = 3; st->gcol[i].v = 100; }
-            }
-            rem = w - fixed - gap * (ncols - 1);
-            if (rem < 0) rem = 0;
-            for (i = 0; i < ncols; i++)
-                if (st->gcol[i].k == 3) colw[i] = frs ? (int)((long long)rem * st->gcol[i].v / frs) : 0;
-        } else { ncols = 1; colw[0] = w; }
-        for (i = 0; i < nk; ) {
-            int row_h = 0, cx = x, k;
-            for (k = 0; k < ncols && i < nk; k++, i++) {
-                Style *cs = &N[kid[i]].st;
-                int s_lx = fl_lx, s_lb = fl_lb, s_rx = fl_rx, s_rb = fl_rb, h, b;
-                fl_lx = fl_lb = fl_rx = fl_rb = 0;
-                h = layout_block(kid[i], cx, y + cs->margin[0], w, colw[k], &b);
-                fl_lx = s_lx; fl_lb = s_lb; fl_rx = s_rx; fl_rb = s_rb;
-                ow[i] = h + cs->margin[0] + cs->margin[2];
-                bgi[i] = b;
-                row_h = imax(row_h, ow[i]);
-                cx += colw[k] + gap;
-            }
-            for (k = i - 1; k >= 0 && k >= i - ncols; k--)
-                if (bgi[k] >= 0 && N[kid[k]].st.height.k == 0 && st->items == 0)
-                    D->items[bgi[k]].h = row_h - N[kid[k]].st.margin[0] - N[kid[k]].st.margin[2];
-            y += row_h + rgap;
-        }
         arena_top = top;
-        return imax(0, y - rgap - y0);
+        return layout_grid(n, kid, nk, x, y, w);
     }
 
     /* riga flessibile */
@@ -620,6 +796,10 @@ static int layout_flex(int n, int x, int y, int w)
             }
         }
         cx = x + lead;
+#ifdef WEBTEST
+        { extern int css_debug_node; extern int printf(const char *, ...);
+          if (n == css_debug_node) for (k = a; k < b; k++) printf("flex %d: kid %d base %d ow %d w %d x %d\n", n, kid[k], base[k], ow[k], w, x); }
+#endif
         for (k = a; k < b; k++) {
             Style *cs = &N[kid[k]].st;
             int s_lx = fl_lx, s_lb = fl_lb, s_rx = fl_rx, s_rb = fl_rb, h, bg;
@@ -654,6 +834,7 @@ static int layout_table(int n, int x, int y, int w)
     int top = arena_top, *rows = arena + arena_top, nr, ncols, colw[MAXC], i, total = 0, y0 = y, c, col;
     arena_top += 300;
     nr = collect_rows(n, rows, 300);
+    if (!nr) { arena_top = top; return flow_children(n, x, y, w); }   /* niente righe: una cella implicita */
     ncols = table_cols(n, w, colw);
     for (i = 0; i < ncols; i++) total += colw[i];
     if (ncols && total > 0 && total != w) {
@@ -711,18 +892,18 @@ static int layout_block(int n, int x, int y, int w, int ow, int *bgi_out)
     if (aw < 0) aw = 0;
     if (ow >= 0) bw = aw;
     else {
-        if (st->width.k == 1 || st->width.k == 2) {
+        if (st->width.k == 1 || st->width.k == 2 || st->width.k == 4) {
             bw = len_px(st->width, w);
             if (!st->bsize) bw += extra;
         } else if (nd->tag == T_IMG) { int iw, ih; image_size(n, aw, &iw, &ih); bw = iw + extra; }
         else if (d == D_TABLE) { int m = outer_mc(n, w) - ml - mr; bw = m < aw ? m : aw; }
         else bw = aw;
-        if (st->maxw.k == 1 || st->maxw.k == 2) {
+        if (st->maxw.k == 1 || st->maxw.k == 2 || st->maxw.k == 4) {
             int m = len_px(st->maxw, w);
             if (!st->bsize) m += extra;
             if (bw > m) bw = m;
         }
-        if (st->minw.k == 1 || st->minw.k == 2) {
+        if (st->minw.k == 1 || st->minw.k == 2 || st->minw.k == 4) {
             int m = len_px(st->minw, w);
             if (!st->bsize) m += extra;
             if (bw < m) bw = m;
@@ -824,6 +1005,7 @@ void layout_root(Doc *d, int width)
     d->text[0] = 0;
     d->layout_w = width;
     fl_lx = fl_lb = fl_rx = fl_rb = 0;
+    fl_placed = 0;
     cur_link = 0;
     arena_top = 0;
     cur_under = d->page_bg;
