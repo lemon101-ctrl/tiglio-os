@@ -9,7 +9,7 @@ Un piccolo sistema operativo scritto da zero. La documentazione completa è in
 
 ![La 0.1 e la 0.14](docs/history/prima-dopo.jpg)
 
-## Cosa c'è nella 0.14
+## Cosa c'è di nuovo (0.14 e 0.15)
 
 - Avvio cinematico, con una barra che segue i passi veri dell'avvio.
 - Tutte le app si chiamano Tiglio X: Tiglio Terminale, Note, Disegno, File, Impostazioni, Web, Code, Store, Info.

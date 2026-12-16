@@ -4,7 +4,7 @@ A small operating system written from scratch, for learning and for fun.
 
 ![Tiglio OS 0.14: Tiglio Code](docs/history/0.14-code.jpg)
 
-**Status: early prototype (0.14).** It has only been tested in VirtualBox.
+**Status: early prototype (0.15).** It has only been tested in VirtualBox.
 
 *[Leggimi in italiano](README.it.md)* · **[What's new (changelog)](CHANGELOG.md)** · **[From 0.1 to today, with screenshots](docs/HISTORY.md)**
 

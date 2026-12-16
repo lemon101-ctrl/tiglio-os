@@ -4,13 +4,18 @@
 
 Every version since the first one, newest first.
 
+## 0.15 — December 16, 2026
+
+Fixes for the automatic updates, found by testing a real update from GitHub.
+- Long download addresses now work: GitHub sends release files to signed links of about 900 characters, and 0.14 accepted only 640. **0.14 cannot update itself: download 0.15 by hand once**, from then on updates are automatic.
+- An installed update stays in use at every restart, not only the first one. The boot loader counts the attempts and the system clears them at every good start, so three failed starts in a row still bring back the previous version.
+
 ## 0.14 — December 16, 2026
 
 **Automatic updates**
 - Tiglio checks for a new version by itself (half a minute after start-up, then every 6 hours) by reading `update.txt` from the latest GitHub release.
 - It downloads the system in the background in 640 KB pieces and checks the SHA-256 of every piece and of the whole file. The top bar shows the percentage.
 - At the next restart the boot loader checks the hash again and starts the new version. If it fails to start three times, the old one stays.
-- Long download addresses (GitHub sends release files to signed links of about 900 characters) now work.
 - Settings › System: "Automatic updates" (on/off) and "Check now". No data is sent: only public files are downloaded.
 
 **Cinematic boot**

@@ -4,13 +4,18 @@
 
 Ogni versione, dalla prima. Le più nuove sono in alto.
 
+## 0.15 — 16 dicembre 2026
+
+Correzioni agli aggiornamenti automatici, trovate provando un aggiornamento vero da GitHub.
+- Funzionano gli indirizzi di download lunghi: GitHub manda i file delle release a link firmati di circa 900 caratteri e la 0.14 ne accettava solo 640. **La 0.14 non riesce ad aggiornarsi da sola: scarica la 0.15 a mano una volta**, poi gli aggiornamenti sono automatici.
+- Un aggiornamento installato resta in uso a ogni riavvio, non solo al primo. Il caricatore conta i tentativi e il sistema li azzera a ogni avvio riuscito, quindi tre avvii falliti di fila riportano comunque alla versione di prima.
+
 ## 0.14 — 16 dicembre 2026
 
 **Aggiornamenti automatici**
 - Tiglio controlla da solo se c'è una versione nuova (mezzo minuto dopo l'accensione, poi ogni 6 ore) leggendo `update.txt` dall'ultima release su GitHub.
 - Scarica il sistema in sottofondo a pezzi da 640 KB e controlla l'impronta SHA-256 di ogni pezzo e del file intero. La barra in alto mostra la percentuale.
 - Al riavvio il caricatore controlla di nuovo l'impronta e avvia la versione nuova. Se non riesce a partire per tre volte, resta quella di prima.
-- Funzionano gli indirizzi di download lunghi (GitHub manda i file delle release a link firmati di circa 900 caratteri).
 - Impostazioni › Sistema: "Aggiornamenti automatici" (attivi o spenti) e "Controlla ora". Non si invia nessun dato: si scaricano solo file pubblici.
 
 **Avvio cinematico**
