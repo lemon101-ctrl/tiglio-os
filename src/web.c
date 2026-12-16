@@ -33,7 +33,10 @@ static char sheets[MAX_SHEETS][URL_MAX];
 static int sheet_count, sheet_next;
 static const char *net_status;
 
-static char host[96], path[URL_MAX], request_url[URL_MAX];
+/* Gli indirizzi delle richieste possono essere lunghi: GitHub, per esempio, manda i file
+   delle release a un indirizzo firmato di circa 900 caratteri. */
+#define REQ_URL 2048
+static char host[96], path[REQ_URL], request_url[REQ_URL];
 static char bar[URL_MAX];
 static int bar_len, redirects;
 
@@ -644,12 +647,13 @@ static void finish(void)
     if (code >= 300 && code < 400) {
         for (p = page; *p; p++)
             if (p[0] == '\n' && starts(p + 1, "location:")) {
-                char target[URL_MAX], href[URL_MAX];
+                static char target[REQ_URL], href[REQ_URL];
                 int k = 0;
                 for (p += 10; *p == ' '; p++) ;
-                while (*p && *p != '\r' && *p != '\n' && k < URL_MAX - 1) href[k++] = *p++;
+                while (*p && *p != '\r' && *p != '\n' && k < REQ_URL - 1) href[k++] = *p++;
                 href[k] = 0;
-                url_absolute(target, request_url, href);
+                if (starts(href, "http://") || starts(href, "https://")) str_copy(target, href, REQ_URL);
+                else url_absolute(target, request_url, href);
                 if (++redirects <= 5) {
                     if (was == GET_PAGE) str_copy(job_tab->current, target, URL_MAX);
                     if (was == GET_XHR && code != 307 && code != 308 && !str_eq(cur.method, "HEAD")) {
@@ -724,7 +728,7 @@ static void request_url_load(const char *url)
     const char *p = url;
     int n = 0;
     u32 ip;
-    str_copy(request_url, url, URL_MAX);
+    str_copy(request_url, url, REQ_URL);
     url = request_url;
     p = url;
     secure = 1;                                 /* senza schema si usa HTTPS */
@@ -740,8 +744,8 @@ static void request_url_load(const char *url)
             if (v > 0 && v < 65536 && !host[k]) { remote = (u16)v; host[n] = 0; }
             break;
         }
-    str_copy(path, *p == '/' ? p : "/", URL_MAX);
-    if (*p == '?') append(path, p, URL_MAX);
+    str_copy(path, *p == '/' ? p : "/", REQ_URL);
+    if (*p == '?') append(path, p, REQ_URL);
     for (n = 0; path[n]; n++) if (path[n] == '#') path[n] = 0;
 
     {

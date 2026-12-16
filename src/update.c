@@ -40,13 +40,14 @@ static int write_header(const UpdateHeader *h)
 void update_boot_check(void)
 {
     UpdateHeader h;
-    if (!read_header(&h)) return;
-    if (h.state == 1 && (int)h.number == TIGLIO_VERSION_NUM) {
+    if (!read_header(&h) || (h.state != 1 && h.state != 2)) return;
+    if ((int)h.number == TIGLIO_VERSION_NUM) {         /* sta girando la versione del disco dati: e' partita bene */
+        int fresh = h.state == 1;
         h.state = 2;
         h.attempts = 0;
         write_header(&h);
-        notify(T("Tiglio OS aggiornato", "Tiglio OS updated"), T("Ora stai usando la versione " TIGLIO_VERSION, "You are now on version " TIGLIO_VERSION));
-    } else if (h.state == 1 && (int)h.number > TIGLIO_VERSION_NUM && h.attempts >= 3) {
+        if (fresh) notify(T("Tiglio OS aggiornato", "Tiglio OS updated"), T("Ora stai usando la versione " TIGLIO_VERSION, "You are now on version " TIGLIO_VERSION));
+    } else if ((int)h.number > TIGLIO_VERSION_NUM && h.attempts >= 3) {
         h.state = 3;
         write_header(&h);
         notify(T("Aggiornamento non riuscito", "Update failed"), T("La versione nuova non partiva: resta quella di prima", "The new version would not start: kept the old one"));
@@ -142,9 +143,9 @@ static void got_manifest(int ok, u8 *data, int len)
         next_check = ticks + 100 * 60 * 60 * 6;
         return;
     }
-    if (read_header(&h) && h.number == (u32)number && (h.state == 1 || h.state == 3)) {   /* gia' pronto o gia' scartato */
+    if (read_header(&h) && h.number == (u32)number && (h.state == 1 || h.state == 2 || h.state == 3)) {   /* gia' pronto, installato o scartato */
         state = U_IDLE;
-        if (h.state == 1) set_status("Aggiornamento pronto: riavvia per installarlo", "Update ready: restart to install it");
+        if (h.state != 3) set_status("Aggiornamento pronto: riavvia per installarlo", "Update ready: restart to install it");
         next_check = ticks + 100 * 60 * 60 * 6;
         return;
     }

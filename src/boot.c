@@ -90,7 +90,9 @@ static void try_update(void *image, SystemTable *st)
         if (((HandleProtocolFn)st->boot->fn[16])(handles[i], &block_guid, (void **)&b) || !b || !b->media) continue;
         if (b->media->logical || !b->media->present || b->media->block_size != 512 || b->media->last_block < UPD_LBA + 2) continue;
         if (b->read(b, b->media->media_id, UPD_LBA, 512, sector) || !same(sector, "TIGUPD01", 8)) continue;   /* il disco dati */
-        if (h->state != 1 || (int)h->number <= TIGLIO_VERSION_NUM || h->attempts >= 3 || !h->size || h->size > UPD_MAX_SECS * 512) return;
+        /* 1 = appena scaricata, 2 = gia' partita bene: si carica in tutti e due i casi; il sistema
+           azzera i tentativi a ogni avvio riuscito, quindi tre avvii falliti di fila riportano a questa */
+        if ((h->state != 1 && h->state != 2) || (int)h->number <= TIGLIO_VERSION_NUM || h->attempts >= 3 || !h->size || h->size > UPD_MAX_SECS * 512) return;
         secs = (h->size + 511) / 512;
         if (b->media->last_block < UPD_LBA + secs) return;
         h->attempts++;                                      /* il tentativo conta anche se si blocca */

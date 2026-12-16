@@ -10,6 +10,7 @@ Ogni versione, dalla prima. Le più nuove sono in alto.
 - Tiglio controlla da solo se c'è una versione nuova (mezzo minuto dopo l'accensione, poi ogni 6 ore) leggendo `update.txt` dall'ultima release su GitHub.
 - Scarica il sistema in sottofondo a pezzi da 640 KB e controlla l'impronta SHA-256 di ogni pezzo e del file intero. La barra in alto mostra la percentuale.
 - Al riavvio il caricatore controlla di nuovo l'impronta e avvia la versione nuova. Se non riesce a partire per tre volte, resta quella di prima.
+- Funzionano gli indirizzi di download lunghi (GitHub manda i file delle release a link firmati di circa 900 caratteri).
 - Impostazioni › Sistema: "Aggiornamenti automatici" (attivi o spenti) e "Controlla ora". Non si invia nessun dato: si scaricano solo file pubblici.
 
 **Avvio cinematico**

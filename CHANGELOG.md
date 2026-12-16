@@ -10,6 +10,7 @@ Every version since the first one, newest first.
 - Tiglio checks for a new version by itself (half a minute after start-up, then every 6 hours) by reading `update.txt` from the latest GitHub release.
 - It downloads the system in the background in 640 KB pieces and checks the SHA-256 of every piece and of the whole file. The top bar shows the percentage.
 - At the next restart the boot loader checks the hash again and starts the new version. If it fails to start three times, the old one stays.
+- Long download addresses (GitHub sends release files to signed links of about 900 characters) now work.
 - Settings › System: "Automatic updates" (on/off) and "Check now". No data is sent: only public files are downloaded.
 
 **Cinematic boot**
