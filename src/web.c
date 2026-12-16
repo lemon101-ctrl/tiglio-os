@@ -218,6 +218,55 @@ static void save_download(const char *body, int n)
     notice(T("Download completato", "Download complete"), line);
 }
 
+/* @import all'inizio di un foglio: i fogli importati si scaricano subito dopo, con la loro condizione media */
+static void queue_imports(const char *b, int n)
+{
+    const char *p = b, *e = b + n;
+    int at = sheet_next;
+    char base[URL_MAX];
+    if (sheet_next < 1) return;
+    str_copy(base, sheets[sheet_next - 1], URL_MAX);
+    while (p < e) {
+        char href[URL_MAX], media[48];
+        int k = 0, m = 0, i;
+        char q = 0;
+        while (p < e && (*p == ' ' || *p == '\n' || *p == '\r' || *p == '\t')) p++;
+        if (p + 1 < e && p[0] == '/' && p[1] == '*') {
+            for (p += 2; p + 1 < e && !(p[0] == '*' && p[1] == '/'); p++) ;
+            p += 2;
+            continue;
+        }
+        if (e - p > 8 && starts(p, "@charset")) { while (p < e && *p != ';') p++; p++; continue; }
+        if (!(e - p > 8 && starts(p, "@import"))) break;    /* gli @import stanno solo in cima */
+        p += 7;
+        while (p < e && *p == ' ') p++;
+        if (e - p > 4 && starts(p, "url(")) { p += 4; while (p < e && *p == ' ') p++; }
+        if (p < e && (*p == '"' || *p == '\'')) q = *p++;
+        while (p < e && k < URL_MAX - 1 && (q ? *p != q : (*p != ')' && *p != ' ' && *p != ';'))) href[k++] = *p++;
+        href[k] = 0;
+        while (p < e && (*p == '"' || *p == '\'' || *p == ')' || *p == ' ')) p++;
+        if (e - p > 6 && starts(p, "layer")) {             /* layer(nome): non cambia nulla qui */
+            while (p < e && *p != ')' && *p != ';' && *p != ' ') p++;
+            if (p < e && *p == ')') p++;
+            while (p < e && *p == ' ') p++;
+        }
+        while (p < e && *p != ';' && m < 47) media[m++] = *p++;
+        while (m && media[m - 1] == ' ') m--;
+        media[m] = 0;
+        while (p < e && *p != ';') p++;
+        p++;
+        if (!href[0] || sheet_count >= MAX_SHEETS || sheet_count >= 64) continue;
+        for (i = sheet_count; i > at; i--) {
+            str_copy(sheets[i], sheets[i - 1], URL_MAX);
+            str_copy(html_sheet_media[i], html_sheet_media[i - 1], 48);
+        }
+        url_absolute(sheets[at], base, href);
+        str_copy(html_sheet_media[at], media, 48);
+        at++;
+        sheet_count++;
+    }
+}
+
 static void next_sheet(void)
 {
     if (sheet_next < sheet_count) {
@@ -232,22 +281,30 @@ static int dechunk(char *b, int n)
 {
     int r = 0, w = 0;
     for (;;) {
-        int size = 0, d;
-        while (r < n) {
+        int size = 0, d, digits = 0, line = r;
+        while (r < n && digits < 8) {
             char c = b[r];
             d = c >= '0' && c <= '9' ? c - '0' : c >= 'a' && c <= 'f' ? c - 'a' + 10 : c >= 'A' && c <= 'F' ? c - 'A' + 10 : -1;
             if (d < 0) break;
             size = size * 16 + d;
+            digits++;
             r++;
         }
-        while (r < n && b[r] != '\n') r++;     /* estensioni e fine riga */
+        while (r < n && r - line < 80 && b[r] != '\n') r++;     /* estensioni e fine riga */
+        if (!digits || r >= n || b[r] != '\n') { r = line; break; }   /* non e' una riga di misura: struttura persa */
         r++;
-        if (size <= 0 || r >= n) break;
+        if (size <= 0) { r = n; break; }                      /* l'ultimo pezzo */
         if (size > n - r) size = n - r;
         memmove(b + w, b + r, size);
         w += size;
         r += size;
-        while (r < n && (b[r] == '\r' || b[r] == '\n')) r++;
+        if (r < n && b[r] == '\r') r++;
+        if (r < n && b[r] == '\n') r++;
+        else if (r < n) break;                                /* dopo i dati ci vuole un a-capo: altrimenti si tiene il resto */
+    }
+    if (r < n) {                                              /* dati arrivati male: il resto si tiene com'e' */
+        memmove(b + w, b + r, n - r);
+        w += n - r;
     }
     b[w] = 0;
     return w;
@@ -305,7 +362,10 @@ static void finish(void)
             if (im->pixels) doc_layout(&job_tab->doc, job_tab->doc.layout_w);
         }
     } else if (was == GET_SHEET) {
-        if (code == 200) css_add(body, n);
+        if (code == 200) {
+            queue_imports(body, n);
+            css_add_media(body, n, sheet_next > 0 && sheet_next <= 64 ? html_sheet_media[sheet_next - 1] : "");
+        }
         next_sheet();
     } else {
         {
@@ -701,8 +761,8 @@ static void draw_document(int x, int py, int w, int bottom)
     gfx_rect(x, py, w, view, back);
     view_height = view;
     view_h = view;
+    view_width = w - 14;                        /* anche prima della prima pagina: si costruisce gia' alla misura giusta */
     if (!d->items) return;
-    view_width = w - 14;
     if (d->dom && d->layout_w != view_width) doc_layout(d, view_width);
     if (tab->top > d->height - view + 20) tab->top = d->height - view + 20;
     if (tab->top < 0) tab->top = 0;

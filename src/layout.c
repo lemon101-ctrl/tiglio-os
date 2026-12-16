@@ -25,7 +25,7 @@ static void shift_items(int i0, int i1, int dy);
 static int mc_children(int n, int cap);
 static void walk(Flow *f, int n);
 
-static int gone(const Style *s) { return s->display == D_NONE || s->gone || s->vis; }
+static int gone(const Style *s) { return s->display == D_NONE || s->gone || s->vis || s->faded; }
 static int inline_level(int d) { return d == D_INLINE || d == D_IBLOCK || d == D_IFLEX || d == D_IGRID; }
 static int imax(int a, int b) { return a > b ? a : b; }
 static int imin(int a, int b) { return a < b ? a : b; }
@@ -253,6 +253,36 @@ static int outer_mc(int c, int cap)
 
 /* ---------- righe di testo ---------- */
 
+/* elementi in linea con sfondo o bordo (pulsanti, etichette, <code>): un riquadro per ogni riga che toccano */
+#define DECO_MAX 8
+static int deco_node[DECO_MAX], deco_item[DECO_MAX], deco_n;
+
+static int inline_deco(const Style *st)
+{
+    return st->bg != NOCOLOR || st->border[0] || st->border[1] || st->border[2] || st->border[3];
+}
+
+static void deco_open(Flow *f, int k, int x)
+{
+    const Style *st = &N[deco_node[k]].st;
+    int font = font_of(st), lh = lh_of(st, font);
+    Item *it;
+    deco_item[k] = D->count < MAX_ITEMS ? D->count : -1;
+    it = add_item(I_RECT);
+    it->flags = IF_INLINE;
+    it->x = x;
+    it->w = 0;
+    it->h = lh + st->padding[0] + st->padding[2] + st->border[0] + st->border[2];
+    it->pad = (u16)(st->padding[0] + st->border[0]);
+    it->aux = lh;
+    it->color = st->bg;
+    it->color2 = st->bcolor == UNSETCOLOR ? st->color : st->bcolor;
+    it->color3 = cur_under;
+    it->radius = (u8)(st->radius > 255 ? 255 : st->radius);
+    it->bw[0] = (u8)st->border[0]; it->bw[1] = (u8)st->border[1]; it->bw[2] = (u8)st->border[2]; it->bw[3] = (u8)st->border[3];
+    (void)f;
+}
+
 static void begin_line(Flow *f)
 {
     int left, right;
@@ -271,6 +301,13 @@ static void begin_line(Flow *f)
     f->lh = 0;
     f->pend = 0;
     f->open = 1;
+    {
+        int k;
+        for (k = 0; k < deco_n; k++) {                  /* l'elemento continua sulla riga nuova */
+            deco_open(f, k, f->lx);
+            if (deco_item[k] >= 0) D->items[deco_item[k]].bw[3] = 0;
+        }
+    }
 }
 
 static void flush_line(Flow *f)
@@ -282,6 +319,16 @@ static void flush_line(Flow *f)
         f->y += f->lh;
         f->lh = 0;
         return;
+    }
+    {
+        int k;
+        for (k = 0; k < deco_n; k++)                    /* chi continua sulla riga dopo arriva fino in fondo a questa */
+            if (deco_item[k] >= f->first && deco_item[k] < D->count) {
+                Item *r = &D->items[deco_item[k]];
+                r->w = f->lx + f->cx - r->x;
+                r->bw[1] = 0;                           /* il bordo destro arriva solo alla fine */
+                deco_item[k] = -1;
+            }
     }
     L = f->lh > 0 ? f->lh : 18;
     free = f->lw - f->cx;
@@ -299,6 +346,9 @@ static void flush_line(Flow *f)
         } else if (it->type == I_TEXT) {
             it->x += shift;
             it->y = f->y + (L - it->h) / 2;
+        } else if (it->flags & IF_INLINE) {
+            it->x += shift;
+            it->y = f->y + (L - it->aux) / 2 - it->pad;
         } else {
             it->x += shift;
             it->y = f->y + L - it->h;
@@ -359,6 +409,7 @@ static void flow_text(Flow *f, int c)
     const Style *st = &N[N[c].parent].st;
     const char *t = P + N[c].text;
     int len = N[c].tlen, i = 0, font = font_of(st), lh = lh_of(st, font);
+    if (st->tihide) return;
     if (st->pre) {
         while (i <= len) {
             int j = i;
@@ -437,7 +488,8 @@ static void place_float(Flow *f, int c)
     flush_line(f);
     if (st->width.k) ow = outer_from_width(c, st->width, f->w);
     else ow = imin(outer_mc(c, f->w), f->w);
-    if (ow < 1) ow = 1;
+    if (ow < 1 && st->margin[1] >= 0 && st->margin[3] >= 0) ow = 1;   /* con margini negativi puo' essere 0 o meno: entra accanto */
+    if (ow == -1) ow = 0;
     y = f->y;
     for (;;) {
         lx = f->x0;
@@ -516,10 +568,28 @@ static void walk(Flow *f, int n)
         }
         if (st->display == D_INLINE) {
             int save = cur_link, lead = st->margin[3] + st->padding[3] + st->border[3], tail = st->margin[1] + st->padding[1] + st->border[1];
+            int deco = inline_deco(st) && deco_n < DECO_MAX, k = deco_n;
+            u32 save_under = cur_under;
             if (nd->link) cur_link = nd->link;
+            if (deco) {
+                if (!f->open) begin_line(f);
+                deco_node[k] = c;
+                deco_n++;
+                deco_open(f, k, f->lx + f->cx + (f->cx > 0 && f->pend ? ui_char_width(' ', font_of(&N[n].st)) : 0) + st->margin[3]);
+                if (f->cx > 0 && f->pend) { f->cx += ui_char_width(' ', font_of(&N[n].st)); f->pend = 0; }
+                if (st->bg != NOCOLOR) cur_under = st->bg;
+            }
             if (lead > 0) { if (!f->open) begin_line(f); f->cx += lead; }
             walk(f, c);
             if (tail > 0 && f->open) f->cx += tail;
+            if (deco) {
+                if (deco_item[k] >= 0 && deco_item[k] < D->count) {
+                    Item *r = &D->items[deco_item[k]];
+                    r->w = f->lx + f->cx - st->margin[1] - r->x;
+                }
+                deco_n = k;
+                cur_under = save_under;
+            }
             cur_link = save;
         } else if (inline_level(st->display)) put_iblock(f, c);
         else flow_block_child(f, c);
@@ -530,12 +600,16 @@ static int flow_children(int n, int x0, int y0, int w)
 {
     Flow f;
     int s_lx = fl_lx, s_lb = fl_lb, s_rx = fl_rx, s_rb = fl_rb, bfc = is_bfc(n), placed = fl_placed;
+    int s_deco = deco_n, s_dn[DECO_MAX], s_di[DECO_MAX];
+    memcpy(s_dn, deco_node, sizeof(s_dn));
+    memcpy(s_di, deco_item, sizeof(s_di));
+    deco_n = 0;                                         /* un blocco dentro un elemento in linea ha righe sue */
     if (bfc) fl_lx = fl_lb = fl_rx = fl_rb = 0;        /* i float di fuori non entrano */
     memset(&f, 0, sizeof(f));
     f.x0 = x0;
     f.w = w < 1 ? 1 : w;
     f.y = y0;
-    f.align = N[n].st.align;
+    f.align = N[n].st.align == AL_WCENTER ? AL_CENTER : N[n].st.align;
     walk(&f, n);
     flush_line(&f);
     if (bfc) {                                          /* il contenitore racchiude i suoi float */
@@ -547,6 +621,9 @@ static int flow_children(int n, int x0, int y0, int w)
         fl_lx = s_lx; fl_lb = s_lb; fl_rx = s_rx; fl_rb = s_rb;
     }
     flow_trail = f.prev_mb;
+    deco_n = s_deco;
+    memcpy(deco_node, s_dn, sizeof(s_dn));
+    memcpy(deco_item, s_di, sizeof(s_di));
     return f.y - y0;
 }
 
@@ -735,16 +812,27 @@ static int layout_flex(int n, int x, int y, int w)
     if (w < 1) w = 1;
     arena_top += 120 * 7;
     base = kid + 120; ow = base + 120; hh = ow + 120; i0 = hh + 120; i1 = i0 + 120; bgi = i1 + 120;
-    for (c = N[n].first; c && nk < 120; c = N[c].next) {
-        if (N[c].kind == K_TEXT) {
-            int k, text = 0;
-            for (k = 0; k < N[c].tlen; k++)
-                if (P[N[c].text + k] != ' ' && P[N[c].text + k] != '\n' && P[N[c].text + k] != '\t' && P[N[c].text + k] != '\r') text = 1;
-            if (text) { arena_top = top; return flow_children(n, x, y, w); }
-            continue;
+    {
+        int stack[8], sd = 0;
+        c = N[n].first;
+        while (nk < 120) {
+            if (!c) {                                   /* fine di un display: contents: si torna su */
+                if (!sd) break;
+                c = N[stack[--sd]].next;
+                continue;
+            }
+            if (N[c].kind == K_TEXT) {
+                int k, text = 0;
+                for (k = 0; k < N[c].tlen; k++)
+                    if (P[N[c].text + k] != ' ' && P[N[c].text + k] != '\n' && P[N[c].text + k] != '\t' && P[N[c].text + k] != '\r') text = 1;
+                if (text) { arena_top = top; return flow_children(n, x, y, w); }
+                c = N[c].next;
+                continue;
+            }
+            if (!gone(&N[c].st) && N[c].st.contents && N[c].first && sd < 8) { stack[sd++] = c; c = N[c].first; continue; }
+            if (!gone(&N[c].st)) kid[nk++] = c;
+            c = N[c].next;
         }
-        if (gone(&N[c].st)) continue;
-        kid[nk++] = c;
     }
     if (!nk) { arena_top = top; return 0; }
     if (st->dir == 1 && !grid && st->display != D_ROW) { arena_top = top; return flow_children(n, x, y, w); }
@@ -888,9 +976,9 @@ static int layout_block(int n, int x, int y, int w, int ow, int *bgi_out)
     u32 save_under = cur_under;
 
     if (nd->link) cur_link = nd->link;
-    aw = (ow >= 0 ? ow : w) - ml - mr;
+    aw = (ow != -1 ? ow : w) - ml - mr;              /* -1: larghezza libera; altri valori (anche negativi) sono la larghezza esterna */
     if (aw < 0) aw = 0;
-    if (ow >= 0) bw = aw;
+    if (ow != -1) bw = aw;
     else {
         if (st->width.k == 1 || st->width.k == 2 || st->width.k == 4) {
             bw = len_px(st->width, w);
@@ -911,6 +999,7 @@ static int layout_block(int n, int x, int y, int w, int ow, int *bgi_out)
         if (bw < aw) {
             if (st->mauto_l && st->mauto_r) ml += (aw - bw) / 2;
             else if (st->mauto_l) ml += aw - bw;
+            else if (!st->mauto_r && nd->parent && N[nd->parent].st.align == AL_WCENTER) ml += (aw - bw) / 2;   /* dentro <center> */
         }
     }
     if (bw < extra) bw = extra;
@@ -1008,6 +1097,7 @@ void layout_root(Doc *d, int width)
     fl_placed = 0;
     cur_link = 0;
     arena_top = 0;
+    deco_n = 0;
     cur_under = d->page_bg;
     d->height = layout_block(1, 0, 0, width, -1, 0);
 }

@@ -9,6 +9,7 @@ Node *N;
 char *P;
 int nnodes, plen;
 int view_w = 1040, view_h = 600;
+static int quirks;                                              /* pagina senza <!DOCTYPE>: Chrome la tratta alla vecchia maniera */
 
 #define starts url_starts
 
@@ -105,6 +106,8 @@ static int tag_is(const char *tag, const char *name)
     return c == ' ' || c == '>' || c == '/' || c == '\n' || c == '\r' || c == '\t' || c == 0;
 }
 
+char html_sheet_media[64][48];                                  /* l'attributo media di ogni foglio trovato */
+
 int html_stylesheets(const char *p, const char *base, char urls[][URL_MAX], int max)
 {
     int n = 0;
@@ -121,7 +124,10 @@ int html_stylesheets(const char *p, const char *base, char urls[][URL_MAX], int 
                 for (k = 0; href[k]; k++)
                     if (starts(href + k, "high_contrast") || starts(href + k, "high-contrast") ||
                         starts(href + k, "colorblind") || starts(href + k, "tritanopia")) skip = 1;
-                if (!skip) url_absolute(urls[n++], base, href);
+                if (!skip) {
+                    if (n < 64) str_copy(html_sheet_media[n], media, sizeof(html_sheet_media[n]));
+                    url_absolute(urls[n++], base, href);
+                }
             }
         }
     return n;
@@ -135,6 +141,12 @@ static int hexd(char c)
     return c >= '0' && c <= '9' ? c - '0' : c >= 'a' && c <= 'f' ? c - 'a' + 10 : -1;
 }
 
+static int exact_prefix(const char *s, const char *pre)        /* le entita' distinguono maiuscole e minuscole */
+{
+    while (*pre) if (*s++ != *pre++) return 0;
+    return 1;
+}
+
 /* Legge un'entita' o un carattere UTF-8 e ritorna un carattere Latin-1. */
 static char decode(const char **p)
 {
@@ -144,18 +156,44 @@ static char decode(const char **p)
         {"&agrave;", '\340'}, {"&egrave;", '\350'}, {"&eacute;", '\351'}, {"&igrave;", '\354'}, {"&ograve;", '\362'},
         {"&ugrave;", '\371'}, {"&copy;", '\251'}, {"&middot;", '\267'}, {"&bull;", '\267'}, {"&mdash;", '-'},
         {"&ndash;", '-'}, {"&rsquo;", '\''}, {"&lsquo;", '\''}, {"&rdquo;", '"'}, {"&ldquo;", '"'}, {"&raquo;", '\273'},
-        {"&laquo;", '\253'}, {"&reg;", '\256'}, {"&hellip;", '.'}, {"&euro;", 'E'}
+        {"&laquo;", '\253'}, {"&reg;", '\256'}, {"&hellip;", '.'}, {"&euro;", 'E'},
+        {"&times;", '\327'}, {"&divide;", '\367'}, {"&deg;", '\260'}, {"&plusmn;", '\261'}, {"&sect;", '\247'},
+        {"&para;", '\266'}, {"&frac12;", '\275'}, {"&frac14;", '\274'}, {"&frac34;", '\276'}, {"&cent;", '\242'},
+        {"&pound;", '\243'}, {"&yen;", '\245'}, {"&iexcl;", '\241'}, {"&iquest;", '\277'}, {"&sup2;", '\262'},
+        {"&sup3;", '\263'}, {"&micro;", '\265'}, {"&not;", '\254'}, {"&ordf;", '\252'}, {"&ordm;", '\272'},
+        {"&Agrave;", '\300'}, {"&Aacute;", '\301'}, {"&Acirc;", '\302'}, {"&Atilde;", '\303'}, {"&Auml;", '\304'},
+        {"&Aring;", '\305'}, {"&AElig;", '\306'}, {"&Ccedil;", '\307'}, {"&Egrave;", '\310'}, {"&Eacute;", '\311'},
+        {"&Ecirc;", '\312'}, {"&Euml;", '\313'}, {"&Igrave;", '\314'}, {"&Iacute;", '\315'}, {"&Icirc;", '\316'},
+        {"&Iuml;", '\317'}, {"&Ntilde;", '\321'}, {"&Ograve;", '\322'}, {"&Oacute;", '\323'}, {"&Ocirc;", '\324'},
+        {"&Otilde;", '\325'}, {"&Ouml;", '\326'}, {"&Oslash;", '\330'}, {"&Ugrave;", '\331'}, {"&Uacute;", '\332'},
+        {"&Ucirc;", '\333'}, {"&Uuml;", '\334'}, {"&Yacute;", '\335'}, {"&szlig;", '\337'}, {"&aacute;", '\341'},
+        {"&acirc;", '\342'}, {"&atilde;", '\343'}, {"&auml;", '\344'}, {"&aring;", '\345'}, {"&aelig;", '\346'},
+        {"&ccedil;", '\347'}, {"&ecirc;", '\352'}, {"&euml;", '\353'}, {"&iacute;", '\355'}, {"&icirc;", '\356'},
+        {"&iuml;", '\357'}, {"&ntilde;", '\361'}, {"&oacute;", '\363'}, {"&ocirc;", '\364'}, {"&otilde;", '\365'},
+        {"&ouml;", '\366'}, {"&oslash;", '\370'}, {"&uacute;", '\372'}, {"&ucirc;", '\373'}, {"&uuml;", '\374'},
+        {"&yacute;", '\375'}, {"&yuml;", '\377'}, {"&equiv;", '='}, {"&rarr;", '>'}, {"&larr;", '<'},
+        {"&harr;", '-'}, {"&uarr;", '^'}, {"&darr;", 'v'}, {"&le;", '<'}, {"&ge;", '>'}, {"&ne;", '#'},
+        {"&minus;", '-'}, {"&thinsp;", ' '}, {"&ensp;", ' '}, {"&emsp;", ' '}, {"&sbquo;", ','}, {"&bdquo;", '"'},
+        {"&prime;", '\''}, {"&Prime;", '"'}, {"&trade;", 'T'}, {"&dagger;", '+'}, {"&lsaquo;", '<'},
+        {"&rsaquo;", '>'}, {"&sdot;", '\267'}, {"&lowast;", '*'}, {"&approx;", '~'}, {"&sim;", '~'},
+        {"&infin;", '8'}, {"&check;", 'v'}, {"&star;", '*'}, {"&colon;", ':'}, {"&comma;", ','}, {"&period;", '.'},
+        {"&excl;", '!'}, {"&num;", '#'}, {"&dollar;", '$'}, {"&percnt;", '%'}, {"&lpar;", '('}, {"&rpar;", ')'},
+        {"&ast;", '*'}, {"&plus;", '+'}, {"&sol;", '/'}, {"&semi;", ';'}, {"&equals;", '='}, {"&quest;", '?'},
+        {"&commat;", '@'}, {"&lsqb;", '['}, {"&rsqb;", ']'}, {"&lowbar;", '_'}, {"&lcub;", '{'}, {"&rcub;", '}'},
+        {"&verbar;", '|'}, {"&vert;", '|'}, {"&Hat;", '^'}, {"&grave;", '`'}, {"&tilde;", '~'}, {"&NewLine;", ' '},
+        {"&Tab;", ' '}, {"&shy;", '-'}
     };
     int i;
     if (*s == '&') {
-        for (i = 0; i < 26; i++)
-            if (starts(*p, entity[i].name)) { *p += str_len(entity[i].name); return entity[i].value; }
+        for (i = 0; i < (int)(sizeof(entity) / sizeof(entity[0])); i++)
+            if (exact_prefix(*p, entity[i].name)) { *p += str_len(entity[i].name); return entity[i].value; }
         if (s[1] == '#') {
             int base = s[2] == 'x' || s[2] == 'X' ? 16 : 10, j = base == 16 ? 3 : 2, n = 0;
             while (j < 10 && hexd((char)s[j]) >= 0 && hexd((char)s[j]) < base) n = n * base + hexd((char)s[j++]);
             if (s[j] == ';') {
                 *p += j + 1;
-                return (n >= 32 && n < 127) || (n >= 160 && n < 256) ? (char)n : n == 8217 || n == 8216 ? '\'' : n == 8212 || n == 8211 ? '-' : n == 8226 ? '\267' : ' ';
+                return (n >= 32 && n < 127) || (n >= 160 && n < 256) ? (char)n : n == 8217 || n == 8216 ? '\'' : n == 8212 || n == 8211 ? '-' :
+                       n == 8226 ? '\267' : n == 8220 || n == 8221 ? '"' : n == 8230 ? '.' : n == 8594 ? '>' : n == 8592 ? '<' : n == 8364 ? 'E' : ' ';
             }
         }
     }
@@ -168,7 +206,8 @@ static char decode(const char **p)
     if (*s == 0xE2 && s[1] == 0x80 && s[2]) {
         unsigned char c = s[2];
         *p += 2;
-        return c == 0x98 || c == 0x99 ? '\'' : c == 0x9C || c == 0x9D ? '"' : c == 0xA2 ? '\267' : '-';
+        return c == 0x98 || c == 0x99 ? '\'' : c == 0x9C || c == 0x9D ? '"' : c == 0xA2 ? '\267' : c == 0xA6 ? '.' :
+               c == 0x93 || c == 0x94 || c == 0x90 || c == 0x91 ? '-' : c == 0xB9 ? '<' : c == 0xBA ? '>' : ' ';
     }
     while ((**p & 0xC0) == 0x80) (*p)++;
     return ' ';
@@ -177,7 +216,7 @@ static char decode(const char **p)
 /* ---------- costruzione dell'albero ---------- */
 
 static int stk[DEPTH], sp;
-static char hint[220];
+static char hint[400];
 
 static int pool_str(const char *s, int n)
 {
@@ -219,6 +258,7 @@ static void add_text(int parent, const char *s, int n)
     int t, d;
     if (!n || !parent) return;
     d = N[parent].st.display;
+    if (N[parent].pad & 4) return;                      /* testo dentro un <details> chiuso */
     if (!N[parent].st.pre && ws_only(s, n) && (d == D_FLEX || d == D_GRID || d == D_TABLE || d == D_ROW || d == D_IFLEX)) return;
     t = new_node(parent, K_TEXT);
     if (!t) return;
@@ -388,9 +428,11 @@ static void open_element(const char *tag, const char *end, const char *base, int
     if (attribute(tag, end, "bgcolor", value, 32)) { append(hint, "background-color:", sizeof(hint)); append(hint, value, sizeof(hint)); append(hint, ";", sizeof(hint)); }
     if (ieq(name, nl, "font") && attribute(tag, end, "color", value, 32)) { append(hint, "color:", sizeof(hint)); append(hint, value, sizeof(hint)); append(hint, ";", sizeof(hint)); }
     if (attribute(tag, end, "align", value, 16)) {
-        if (starts(value, "center")) append(hint, ieq(name, nl, "table") ? "margin-left:auto;margin-right:auto;" : "text-align:center;", sizeof(hint));
+        if (starts(value, "center")) append(hint, ieq(name, nl, "table") ? "margin-left:auto;margin-right:auto;" : "text-align:-webkit-center;", sizeof(hint));
         else if (starts(value, "right")) append(hint, ieq(name, nl, "table") ? "float:right;" : "text-align:right;", sizeof(hint));
     }
+    if (tg == T_TABLE && quirks)                                /* pagine senza DOCTYPE: le tabelle non ereditano testo e allineamento */
+        append(hint, "text-align:left;white-space:normal;line-height:normal;font-weight:normal;font-style:normal;font-size:medium;", sizeof(hint));
     if (tg != T_IMG) {
         if (attribute(tag, end, "width", value, 16) && value[0]) {
             append(hint, "width:", sizeof(hint));
@@ -416,6 +458,8 @@ static void open_element(const char *tag, const char *end, const char *base, int
             starts(q, "visually-hidden") || starts(q, "jump-link") || starts(q, "skip-link"))
             N[n].st.display = D_NONE;
     if (attribute(tag, end, "hidden", value, 8)) N[n].st.display = D_NONE;
+    if (ieq(name, nl, "details") && !attribute(tag, end, "open", value, 8)) N[n].pad |= 4;   /* <details> chiuso */
+    if ((N[parent].pad & 4) && !ieq(name, nl, "summary")) N[n].st.display = D_NONE;       /* si vede solo il <summary> */
 
     if (tg == T_A && attribute(tag, end, "href", value, URL_MAX) && value[0] && value[0] != '#' &&
         !starts(value, "javascript:") && !starts(value, "mailto:") && !starts(value, "tel:") && D->link_count < MAX_LINKS) {
@@ -601,7 +645,7 @@ static void inline_styles(const char *p)
             attribute(p + 1, end, "media", media, sizeof(media));
             if (!*end) return;
             for (q = end + 1; *q && !(q[0] == '<' && q[1] == '/' && starts(q + 2, "style")); q++) ;
-            if (!starts(media, "print")) css_add(end + 1, (int)(q - end - 1));
+            css_add_media(end + 1, (int)(q - end - 1), media);
             p = q;
             if (!*p) return;
         }
@@ -638,6 +682,12 @@ void doc_build(Doc *d, const char *html, const char *base, int width)
     plen = 1;
     P[0] = 0;
     view_w = width;
+    {
+        const char *q = html;
+        while (*q == ' ' || *q == '\n' || *q == '\r' || *q == '\t' || (u8)*q == 0xef || (u8)*q == 0xbb || (u8)*q == 0xbf) q++;
+        while (starts(q, "<!--")) { while (*q && !starts(q, "-->")) q++; if (*q) q += 3; while (*q == ' ' || *q == '\n' || *q == '\r') q++; }
+        quirks = !(q[0] == '<' && q[1] == '!' && (q[2] == 'D' || q[2] == 'd'));
+    }
     inline_styles(html);
     css_media_eval();
     build_dom(html, base);
@@ -666,6 +716,7 @@ void doc_layout(Doc *d, int width)
     nnodes = s->nnodes;
     plen = s->plen;
     view_w = width;
-    if (s->css_gen == css_gen && css_media_eval()) recascade();    /* la finestra ha passato un limite delle @media */
+    if (s->css_gen == css_gen && width != d->layout_w && (css_media_eval() | css_vunits))
+        recascade();                                            /* la finestra ha passato un limite delle @media, o la pagina usa vw */
     layout_root(d, width);
 }

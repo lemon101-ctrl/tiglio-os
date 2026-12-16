@@ -77,6 +77,7 @@ int main(int argc, char **argv)
     view_w = atoi(argv[4]);
     for (i = 5; i < argc; i++) { long l; char *c = slurp(argv[i], &l); css_add(c, (int)l); }
     doc_build(&doc, html, argv[3], atoi(argv[4]));
+    if (getenv("RESIZE")) doc_layout(&doc, atoi(getenv("RESIZE")));   /* finestra ridimensionata dopo il caricamento */
     { extern int css_rule_count(void); fprintf(stderr, "regole: %d\n", css_rule_count()); }
     printf("== DOM\n");
     dump_node(1, 0);
@@ -86,7 +87,11 @@ int main(int argc, char **argv)
         static const char *const ty[] = {"none", "rect", "text", "image", "group"};
         printf("%s %d,%d %dx%d", ty[it->type], it->x, it->y, it->w, it->h);
         if (it->type == I_TEXT) printf(" f%d %06x \"%s\"", it->font, it->color & 0xffffff, doc.text + it->text);
-        if (it->type == I_RECT) printf(" bg=%06x border=%06x bw=%d,%d,%d,%d", it->color & 0xffffff, it->color2 & 0xffffff, it->bw[0], it->bw[1], it->bw[2], it->bw[3]);
+        if (it->type == I_RECT) {
+            if (it->color == NOCOLOR) printf(" bg=none"); else printf(" bg=%06x", it->color & 0xffffff);
+            if (it->color2 == NOCOLOR) printf(" border=none"); else printf(" border=%06x", it->color2 & 0xffffff);
+            printf(" bw=%d,%d,%d,%d", it->bw[0], it->bw[1], it->bw[2], it->bw[3]);
+        }
         if (it->type == I_GROUP) printf(" (+%d)", it->aux);
         printf("\n");
     }

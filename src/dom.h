@@ -5,7 +5,7 @@
 typedef struct { int v, k; } Len;       /* k: 0 auto, 1 px, 2 percento (v in centesimi), 3 fr (v in centesimi), 4 percento + px (calc) */
 
 enum { D_INLINE, D_BLOCK, D_NONE, D_FLEX, D_GRID, D_LI, D_TABLE, D_ROW, D_CELL, D_IBLOCK, D_IFLEX, D_IGRID };
-enum { AL_LEFT, AL_CENTER, AL_RIGHT };
+enum { AL_LEFT, AL_CENTER, AL_RIGHT, AL_WCENTER };   /* AL_WCENTER: <center> e align=center, centra anche i blocchi */
 
 #define UNSETCOLOR 0xfe000000u
 
@@ -17,7 +17,7 @@ typedef struct {
     short margin[4], padding[4];        /* alto, destra, basso, sinistra */
     u8 border[4];
     u8 display, gone, flt, clear, align, bold, italic, underline, upper, pre, nowrap, nolist, mono;
-    u8 maskd, mauto_l, mauto_r, bsize, dir, wrap, justify, items, ncols, grow, shrink, vis;
+    u8 faded, tihide, contents, maskd, mauto_l, mauto_r, bsize, dir, wrap, justify, items, ncols, grow, shrink, vis;
     u8 bfc;                             /* overflow o flow-root: racchiude i suoi float */
     u8 serif;                           /* carattere con le grazie (Georgia, Times, serif...) */
     u8 gtpl;                            /* griglia: modello delle aree (indice + 1), 0 nessuno */
@@ -65,5 +65,5 @@ int  ieq(const char *a, int n, const char *lit);
 u32  hash_name(const char *s, int n, int fold);
 int  css_color(const char *s, int n, u32 cur, u32 *out);
 void cascade(int n, const char *hint, int hl, const char *inl, int il);
-extern int css_late, css_gen;
+extern int css_late, css_gen, css_vunits;   /* css_vunits: la pagina usa vw/vh */
 int css_media_eval(void);             /* ricalcola le @media per view_w/view_h: 1 se qualcosa e' cambiato */

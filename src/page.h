@@ -15,7 +15,7 @@ typedef struct {
 } Image;
 
 enum { I_NONE, I_RECT, I_TEXT, I_IMAGE, I_GROUP };
-enum { IF_UNDERLINE = 1 };
+enum { IF_UNDERLINE = 1, IF_INLINE = 2 };   /* IF_INLINE: sfondo di un elemento in linea, si sistema a fine riga */
 
 typedef struct {
     u8 type, font, flags, radius;
@@ -47,6 +47,8 @@ void doc_clear(Doc *d);
 void css_reset(void);                   /* azzera i fogli di stile e rimette quello di base */
 void css_add(const char *text, int len);
 int  html_stylesheets(const char *html, const char *base, char urls[][URL_MAX], int max);
+extern char html_sheet_media[64][48];     /* media="..." di ogni foglio, nello stesso ordine */
+void css_add_media(const char *css, int len, const char *media);
 void doc_build(Doc *d, const char *html, const char *base, int width);
 void doc_layout(Doc *d, int width);     /* rifa' l'impaginazione (nuova larghezza o immagini arrivate) */
 void url_absolute(char *to, const char *base, const char *href);
