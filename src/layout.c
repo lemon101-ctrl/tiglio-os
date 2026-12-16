@@ -91,11 +91,59 @@ static u32 readable(u32 color, u32 back)
     return light(back) > 140 ? 0x202428 : 0xffffff;
 }
 
-static int word_w(const char *s, int n, int font)
+static int word_w(const char *s, int n, int font) { return ui_width_n(s, n, font); }
+
+/* cinese, giapponese: la riga puo' andare a capo tra due caratteri qualsiasi */
+static int cjk(u32 c)
 {
-    int w = 0;
-    while (n--) w += ui_char_width(*s++, font);
-    return w;
+    return (c >= 0x2E80 && c <= 0x9FFF) || (c >= 0xF900 && c <= 0xFAFF) || (c >= 0xFF00 && c <= 0xFF60) || (c >= 0x20000 && c <= 0x3FFFF);
+}
+/* punteggiatura che non comincia una riga */
+static int no_start(u32 c)
+{
+    return c == 0x3001 || c == 0x3002 || c == 0xFF0C || c == 0xFF0E || c == 0xFF09 || c == 0x300D || c == 0x300F || c == 0x3011 ||
+           c == 0xFF01 || c == 0xFF1F || c == 0xFF1A || c == 0xFF1B || c == 0x30FC || c == 0x3009 || c == 0x300B || c == 0xFF3D ||
+           c == ',' || c == '.' || c == ')' || c == '!' || c == '?' || c == ':' || c == ';' || (c >= 0x3041 && c <= 0x3049 && (c & 1)) ||
+           c == 0x3063 || c == 0x30C3 || c == 0x3083 || c == 0x3085 || c == 0x3087 || c == 0x30E3 || c == 0x30E5 || c == 0x30E7;
+}
+/* punteggiatura che non chiude una riga */
+static int no_end(u32 c)
+{
+    return c == 0x300C || c == 0x300E || c == 0x3010 || c == 0xFF08 || c == 0x3008 || c == 0x300A || c == 0xFF3B || c == '(' || c == '[';
+}
+/* fine della parola che comincia in i: fino allo spazio, oppure un solo carattere cinese/giapponese */
+static int word_end(const char *t, int i, int len)
+{
+    int j = i, open = 0;
+    while (j < len && t[j] != ' ' && t[j] != '\n' && t[j] != '\t' && t[j] != '\r') {
+        const char *q = t + j;
+        u32 c = utf8_get(&q), d;
+        int next = (int)(q - t);
+        if (next > len) next = len;
+        if (cjk(c) && no_end(c) && j > i && !open) return j;  /* la parentesi va a capo con cio' che apre */
+        if (cjk(c) && !no_end(c)) {
+            if (j > i && !no_start(c) && !open) return j;    /* il carattere cinese comincia una parola nuova */
+            j = next;
+            while (j < len) {                                   /* la punteggiatura resta attaccata */
+                q = t + j;
+                d = utf8_get(&q);
+                if (!no_start(d)) break;
+                j = (int)(q - t);
+            }
+            return j > len ? len : j;
+        }
+        open = no_end(c);
+        j = next;
+    }
+    return j;
+}
+
+/* quanti byte di s stanno in max senza spezzare un carattere UTF-8 */
+static int utf8_cut(const char *s, int n, int max)
+{
+    if (n <= max) return n;
+    while (max > 0 && ((u8)s[max] & 0xC0) == 0x80) max--;
+    return max > 0 ? max : n < 4 ? n : 4;
 }
 
 /* ---------- immagini ---------- */
@@ -133,7 +181,13 @@ static int mc_text(int c, const Style *st)
     if (st->pre) {
         for (i = 0; i < len; i++) {
             if (t[i] == '\n') { best = imax(best, line); line = 0; }
-            else line += ui_char_width(t[i] == '\t' ? ' ' : t[i], font) * (t[i] == '\t' ? 4 : 1);
+            else if (t[i] == '\t') line += ui_char_width(' ', font) * 4;
+            else if (t[i] != '\r') {
+                const char *q = t + i;
+                u32 c = utf8_get(&q);
+                line += ui_cp_width(c, font);
+                i = (int)(q - t) - 1;
+            }
         }
         return imax(best, line);
     }
@@ -312,6 +366,76 @@ static void begin_line(Flow *f)
     }
 }
 
+/* direzione di un pezzo della riga: 1 da destra, 0 da sinistra, -1 neutro (spazi, numeri soli, immagini...) */
+static int item_dir(const Item *it)
+{
+    const char *s;
+    if (it->type != I_TEXT) return -1;
+    s = D->text + it->text;
+    while (*s) {
+        u32 c = utf8_get(&s);
+        if ((c >= 0x0590 && c <= 0x08FF) || (c >= 0xFB1D && c <= 0xFDFF) || (c >= 0xFE70 && c <= 0xFEFF)) return 1;
+        if ((c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') || (c >= 0xC0 && c != 0xD7 && c != 0xF7 && !(c >= 0x2000 && c <= 0x2BFF) && !(c >= 0x3000 && c <= 0x303F) && !(c >= 0x300 && c <= 0x36F))) return 0;
+    }
+    return -1;
+}
+/* scambia le posizioni dei pezzi [a, b) della riga come in uno specchio */
+static void mirror_items(int *idx, int a, int b)
+{
+    int lo = 1 << 30, hi = -(1 << 30), k;
+    for (k = a; k < b; k++) {
+        Item *it = &D->items[idx[k]];
+        int w = it->w;
+        if (it->x < lo) lo = it->x;
+        if (it->x + w > hi) hi = it->x + w;
+    }
+    for (k = a; k < b; k++) {
+        Item *it = &D->items[idx[k]];
+        it->x = lo + hi - it->x - it->w;
+    }
+}
+/* Riga con testo da destra a sinistra: i pezzi cambiano ordine. Ritorna 1 se tutta la riga va da destra. */
+static int bidi_line(Flow *f)
+{
+    static int idx[600], dir[600];
+    int n = 0, i, base = -1, any = 0;
+    for (i = f->first; i < D->count && n < 600; i++) {
+        Item *it = &D->items[i];
+        if (it->type != I_TEXT && it->type != I_GROUP && it->type != I_IMAGE) continue;
+        if (it->type == I_TEXT && (it->flags & IF_INLINE)) continue;
+        idx[n] = i;
+        dir[n] = item_dir(it);
+        if (dir[n] == 1) any = 1;
+        if (base < 0 && dir[n] >= 0) base = dir[n];
+        n++;
+        if (it->type == I_GROUP) i += it->aux;
+    }
+    if (!any || n < 1) return 0;
+    if (base == 1) {                                    /* riga da destra: tutto girato, i pezzi latini rimessi dritti */
+        mirror_items(idx, 0, n);
+        for (i = 0; i < n; ) {
+            int a;
+            if (dir[i] != 0) { i++; continue; }
+            a = i;
+            while (i < n && dir[i] != 1) i++;
+            while (i > a && dir[i - 1] != 0) i--;
+            if (i - a > 1) mirror_items(idx, a, i);
+            if (i == a) i++;
+        }
+        return 1;
+    }
+    for (i = 0; i < n; ) {                              /* riga da sinistra con parole da destra */
+        int a;
+        if (dir[i] != 1) { i++; continue; }
+        a = i;
+        while (i < n && dir[i] != 0) i++;
+        while (i > a && dir[i - 1] != 1) i--;
+        if (i - a > 1) mirror_items(idx, a, i);
+        if (i == a) i++;
+    }
+    return 0;
+}
+
 static void flush_line(Flow *f)
 {
     int i, L, free, shift;
@@ -335,7 +459,10 @@ static void flush_line(Flow *f)
     L = f->lh > 0 ? f->lh : 18;
     free = f->lw - f->cx;
     if (free < 0) free = 0;
-    shift = f->align == AL_CENTER ? free / 2 : f->align == AL_RIGHT ? free : 0;
+    {
+        int rtl_line = bidi_line(f);
+        shift = f->align == AL_CENTER ? free / 2 : f->align == AL_RIGHT || (rtl_line && f->align == AL_LEFT) ? free : 0;
+    }
     for (i = f->first; i < D->count; i++) {
         Item *it = &D->items[i];
         if (it->type == I_GROUP) {
@@ -368,13 +495,18 @@ static void put_word(Flow *f, const char *s, int n, const Style *st, int font, i
     int ww, sp, i;
     Item *it;
     while (n > 100) {                                   /* parole lunghissime: a pezzi */
-        put_word(f, s, 100, st, font, lh);
+        int k = utf8_cut(s, n, 100);
+        put_word(f, s, k, st, font, lh);
         f->pend = 0;
-        s += 100;
-        n -= 100;
+        s += k;
+        n -= k;
     }
     if (st->upper) {
-        for (i = 0; i < n; i++) buf[i] = s[i] >= 'a' && s[i] <= 'z' ? (char)(s[i] - 32) : s[i];
+        for (i = 0; i < n; i++) {
+            u8 c = (u8)s[i];
+            buf[i] = c >= 'a' && c <= 'z' ? (char)(c - 32) : s[i];
+            if (i && (u8)s[i - 1] == 0xC3 && c >= 0xA0 && c <= 0xBE && c != 0xB7) buf[i] = (char)(c - 0x20);   /* lettere accentate */
+        }
         s = buf;
     }
     ww = word_w(s, n, font);
@@ -422,6 +554,13 @@ static void flow_text(Flow *f, int c)
                 else if (t[j] != '\r' && o < 120) line[o++] = t[j];
                 j++;
             }
+            while (o && ((u8)line[o - 1] & 0x80)) {             /* niente pezzi di carattere in fondo */
+                int b = o - 1, need;
+                while (b > 0 && ((u8)line[b] & 0xC0) == 0x80) b--;
+                need = (u8)line[b] >= 0xF0 ? 4 : (u8)line[b] >= 0xE0 ? 3 : (u8)line[b] >= 0xC0 ? 2 : 1;
+                if (o - b >= need) break;
+                o = b;
+            }
             if (o) {
                 Item *it;
                 int ww = word_w(line, o, font);
@@ -445,7 +584,7 @@ static void flow_text(Flow *f, int c)
     while (i < len) {
         int j;
         if (t[i] == ' ' || t[i] == '\n' || t[i] == '\t' || t[i] == '\r') { f->pend = 1; i++; continue; }
-        for (j = i; j < len && t[j] != ' ' && t[j] != '\n' && t[j] != '\t' && t[j] != '\r'; j++) ;
+        j = word_end(t, i, len);
         put_word(f, t + i, j - i, st, font, lh);
         i = j;
     }

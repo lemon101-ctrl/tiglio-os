@@ -54,6 +54,7 @@ void url_absolute(char *to, const char *base, const char *href)
 /* ---------- lettura dei tag ---------- */
 
 /* Copia il valore dell'attributo "name" del tag [tag, end). */
+static int decode(const char **p, char *out);
 static int attribute(const char *tag, const char *end, const char *name, char *out, int max)
 {
     int n = str_len(name), i = 0;
@@ -73,7 +74,14 @@ static int attribute(const char *tag, const char *end, const char *name, char *o
         if (*p == '"' || *p == '\'') quote = *p++;
         while (p < end && (quote ? *p != quote : *p != ' ' && *p != '\n' && *p != '\t')) {
             if (match && i < max - 1) {
-                if (starts(p, "&amp;")) { out[i++] = '&'; p += 5; continue; }
+                if (*p == '&') {                                /* entita': il carattere in UTF-8 */
+                    char tmp[4];
+                    const char *q = p;
+                    int k = decode(&q, tmp);
+                    if (i + k < max) { memcpy(out + i, tmp, k); i += k; }
+                    p = q;
+                    continue;
+                }
                 out[i++] = *p;
             }
             p++;
@@ -207,70 +215,84 @@ static int exact_prefix(const char *s, const char *pre)        /* le entita' dis
     return 1;
 }
 
-/* Legge un'entita' o un carattere UTF-8 e ritorna un carattere Latin-1. */
-static char decode(const char **p)
+/* Legge un'entita' o un carattere e lo scrive in UTF-8 in out (al massimo 4 byte); ritorna quanti byte.
+   Un byte che non forma UTF-8 valido viene da una pagina in windows-1252 / Latin-1 e si converte. */
+static int decode(const char **p, char *out)
 {
     const unsigned char *s = (const unsigned char *)*p;
-    static const struct { const char *name; char value; } entity[] = {
-        {"&amp;", '&'}, {"&lt;", '<'}, {"&gt;", '>'}, {"&quot;", '"'}, {"&nbsp;", ' '}, {"&apos;", '\''},
-        {"&agrave;", '\340'}, {"&egrave;", '\350'}, {"&eacute;", '\351'}, {"&igrave;", '\354'}, {"&ograve;", '\362'},
-        {"&ugrave;", '\371'}, {"&copy;", '\251'}, {"&middot;", '\267'}, {"&bull;", '\267'}, {"&mdash;", '-'},
-        {"&ndash;", '-'}, {"&rsquo;", '\''}, {"&lsquo;", '\''}, {"&rdquo;", '"'}, {"&ldquo;", '"'}, {"&raquo;", '\273'},
-        {"&laquo;", '\253'}, {"&reg;", '\256'}, {"&hellip;", '.'}, {"&euro;", 'E'},
-        {"&times;", '\327'}, {"&divide;", '\367'}, {"&deg;", '\260'}, {"&plusmn;", '\261'}, {"&sect;", '\247'},
-        {"&para;", '\266'}, {"&frac12;", '\275'}, {"&frac14;", '\274'}, {"&frac34;", '\276'}, {"&cent;", '\242'},
-        {"&pound;", '\243'}, {"&yen;", '\245'}, {"&iexcl;", '\241'}, {"&iquest;", '\277'}, {"&sup2;", '\262'},
-        {"&sup3;", '\263'}, {"&micro;", '\265'}, {"&not;", '\254'}, {"&ordf;", '\252'}, {"&ordm;", '\272'},
-        {"&Agrave;", '\300'}, {"&Aacute;", '\301'}, {"&Acirc;", '\302'}, {"&Atilde;", '\303'}, {"&Auml;", '\304'},
-        {"&Aring;", '\305'}, {"&AElig;", '\306'}, {"&Ccedil;", '\307'}, {"&Egrave;", '\310'}, {"&Eacute;", '\311'},
-        {"&Ecirc;", '\312'}, {"&Euml;", '\313'}, {"&Igrave;", '\314'}, {"&Iacute;", '\315'}, {"&Icirc;", '\316'},
-        {"&Iuml;", '\317'}, {"&Ntilde;", '\321'}, {"&Ograve;", '\322'}, {"&Oacute;", '\323'}, {"&Ocirc;", '\324'},
-        {"&Otilde;", '\325'}, {"&Ouml;", '\326'}, {"&Oslash;", '\330'}, {"&Ugrave;", '\331'}, {"&Uacute;", '\332'},
-        {"&Ucirc;", '\333'}, {"&Uuml;", '\334'}, {"&Yacute;", '\335'}, {"&szlig;", '\337'}, {"&aacute;", '\341'},
-        {"&acirc;", '\342'}, {"&atilde;", '\343'}, {"&auml;", '\344'}, {"&aring;", '\345'}, {"&aelig;", '\346'},
-        {"&ccedil;", '\347'}, {"&ecirc;", '\352'}, {"&euml;", '\353'}, {"&iacute;", '\355'}, {"&icirc;", '\356'},
-        {"&iuml;", '\357'}, {"&ntilde;", '\361'}, {"&oacute;", '\363'}, {"&ocirc;", '\364'}, {"&otilde;", '\365'},
-        {"&ouml;", '\366'}, {"&oslash;", '\370'}, {"&uacute;", '\372'}, {"&ucirc;", '\373'}, {"&uuml;", '\374'},
-        {"&yacute;", '\375'}, {"&yuml;", '\377'}, {"&equiv;", '='}, {"&rarr;", '>'}, {"&larr;", '<'},
-        {"&harr;", '-'}, {"&uarr;", '^'}, {"&darr;", 'v'}, {"&le;", '<'}, {"&ge;", '>'}, {"&ne;", '#'},
-        {"&minus;", '-'}, {"&thinsp;", ' '}, {"&ensp;", ' '}, {"&emsp;", ' '}, {"&sbquo;", ','}, {"&bdquo;", '"'},
-        {"&prime;", '\''}, {"&Prime;", '"'}, {"&trade;", 'T'}, {"&dagger;", '+'}, {"&lsaquo;", '<'},
-        {"&rsaquo;", '>'}, {"&sdot;", '\267'}, {"&lowast;", '*'}, {"&approx;", '~'}, {"&sim;", '~'},
-        {"&infin;", '8'}, {"&check;", 'v'}, {"&star;", '*'}, {"&colon;", ':'}, {"&comma;", ','}, {"&period;", '.'},
-        {"&excl;", '!'}, {"&num;", '#'}, {"&dollar;", '$'}, {"&percnt;", '%'}, {"&lpar;", '('}, {"&rpar;", ')'},
-        {"&ast;", '*'}, {"&plus;", '+'}, {"&sol;", '/'}, {"&semi;", ';'}, {"&equals;", '='}, {"&quest;", '?'},
-        {"&commat;", '@'}, {"&lsqb;", '['}, {"&rsqb;", ']'}, {"&lowbar;", '_'}, {"&lcub;", '{'}, {"&rcub;", '}'},
-        {"&verbar;", '|'}, {"&vert;", '|'}, {"&Hat;", '^'}, {"&grave;", '`'}, {"&tilde;", '~'}, {"&NewLine;", ' '},
-        {"&Tab;", ' '}, {"&shy;", '-'}
+    static const struct { const char *name; u16 value; } entity[] = {
+        {"&amp;", 38}, {"&lt;", 60}, {"&gt;", 62}, {"&quot;", 34}, {"&nbsp;", 160}, {"&mdash;", 8212}, {"&ndash;", 8211},
+        {"&rdquo;", 8221}, {"&ldquo;", 8220}, {"&hellip;", 8230}, {"&euro;", 8364}, {"&equiv;", 8801}, {"&rarr;", 8594},
+        {"&larr;", 8592}, {"&harr;", 8596}, {"&uarr;", 8593}, {"&darr;", 8595}, {"&le;", 8804}, {"&ge;", 8805},
+        {"&ne;", 8800}, {"&minus;", 8722}, {"&thinsp;", 8201}, {"&ensp;", 8194}, {"&emsp;", 8195}, {"&sbquo;", 8218},
+        {"&bdquo;", 8222}, {"&Prime;", 8243}, {"&trade;", 8482}, {"&dagger;", 8224}, {"&lsaquo;", 8249}, {"&rsaquo;", 8250},
+        {"&lowast;", 8727}, {"&approx;", 8776}, {"&sim;", 8764}, {"&infin;", 8734}, {"&check;", 10003}, {"&star;", 9734},
+        {"&colon;", 58}, {"&comma;", 44}, {"&period;", 46}, {"&excl;", 33}, {"&num;", 35}, {"&dollar;", 36},
+        {"&percnt;", 37}, {"&lpar;", 40}, {"&rpar;", 41}, {"&ast;", 42}, {"&plus;", 43}, {"&sol;", 47}, {"&semi;", 59},
+        {"&equals;", 61}, {"&quest;", 63}, {"&commat;", 64}, {"&lsqb;", 91}, {"&rsqb;", 93}, {"&lowbar;", 95},
+        {"&lcub;", 123}, {"&rcub;", 125}, {"&verbar;", 124}, {"&vert;", 124}, {"&Hat;", 94}, {"&grave;", 96},
+        {"&tilde;", 126}, {"&NewLine;", 10}, {"&Tab;", 9}, {"&shy;", 173}, {"&Alpha;", 913}, {"&Beta;", 914},
+        {"&Gamma;", 915}, {"&Delta;", 916}, {"&Theta;", 920}, {"&Lambda;", 923}, {"&Pi;", 928}, {"&Sigma;", 931},
+        {"&Phi;", 934}, {"&Psi;", 936}, {"&Omega;", 937}, {"&alpha;", 945}, {"&beta;", 946}, {"&gamma;", 947},
+        {"&delta;", 948}, {"&epsilon;", 949}, {"&zeta;", 950}, {"&eta;", 951}, {"&theta;", 952}, {"&iota;", 953},
+        {"&kappa;", 954}, {"&lambda;", 955}, {"&mu;", 956}, {"&nu;", 957}, {"&xi;", 958}, {"&omicron;", 959}, {"&pi;", 960},
+        {"&rho;", 961}, {"&sigma;", 963}, {"&tau;", 964}, {"&upsilon;", 965}, {"&phi;", 966}, {"&chi;", 967}, {"&psi;", 968},
+        {"&omega;", 969}, {"&OElig;", 338}, {"&oelig;", 339}, {"&Scaron;", 352}, {"&scaron;", 353}, {"&Yuml;", 376},
+        {"&fnof;", 402}, {"&circ;", 710}, {"&zwnj;", 8204}, {"&zwj;", 8205}, {"&lrm;", 8206}, {"&rlm;", 8207},
+        {"&Dagger;", 8225}, {"&permil;", 8240}, {"&oline;", 8254}, {"&frasl;", 8260}, {"&hArr;", 8660}, {"&rArr;", 8658},
+        {"&lArr;", 8656}, {"&forall;", 8704}, {"&part;", 8706}, {"&exist;", 8707}, {"&empty;", 8709}, {"&nabla;", 8711},
+        {"&isin;", 8712}, {"&notin;", 8713}, {"&prod;", 8719}, {"&sum;", 8721}, {"&radic;", 8730}, {"&prop;", 8733},
+        {"&and;", 8743}, {"&or;", 8744}, {"&cap;", 8745}, {"&cup;", 8746}, {"&int;", 8747}, {"&there4;", 8756},
+        {"&cong;", 8773}, {"&sub;", 8834}, {"&sup;", 8835}, {"&loz;", 9674}, {"&spades;", 9824}, {"&clubs;", 9827},
+        {"&hearts;", 9829}, {"&diams;", 9830}, {"&curren;", 164}, {"&brvbar;", 166}, {"&uml;", 168}, {"&macr;", 175},
+        {"&acute;", 180}, {"&cedil;", 184}, {"&sup1;", 185}, {"&ETH;", 208}, {"&eth;", 240}, {"&THORN;", 222},
+        {"&thorn;", 254}, {"&Aacute;", 193}, {"&laquo;", 171}
     };
+    static const u16 cp1252[32] = {0x20AC, 0x81, 0x201A, 0x192, 0x201E, 0x2026, 0x2020, 0x2021, 0x2C6, 0x2030, 0x160, 0x2039, 0x152, 0x8D,
+                                   0x17D, 0x8F, 0x90, 0x2018, 0x2019, 0x201C, 0x201D, 0x2022, 0x2013, 0x2014, 0x2DC, 0x2122, 0x161,
+                                   0x203A, 0x153, 0x9D, 0x17E, 0x178};
     int i;
+    u32 c;
     if (*s == '&') {
         for (i = 0; i < (int)(sizeof(entity) / sizeof(entity[0])); i++)
-            if (exact_prefix(*p, entity[i].name)) { *p += str_len(entity[i].name); return entity[i].value; }
+            if (exact_prefix(*p, entity[i].name)) {
+                u32 v = entity[i].value;
+                *p += str_len(entity[i].name);
+                if (v == 0xA0) v = ' ';                     /* lo spazio fisso si mostra come spazio */
+                if (v == 0xAD) return 0;                    /* trattino facoltativo: non si vede */
+                return utf8_put(v, out);
+            }
         if (s[1] == '#') {
-            int base = s[2] == 'x' || s[2] == 'X' ? 16 : 10, j = base == 16 ? 3 : 2, n = 0;
-            while (j < 10 && hexd((char)s[j]) >= 0 && hexd((char)s[j]) < base) n = n * base + hexd((char)s[j++]);
-            if (s[j] == ';') {
+            int base = s[2] == 'x' || s[2] == 'X' ? 16 : 10, j = base == 16 ? 3 : 2;
+            u32 n = 0;
+            while (j < 12 && hexd((char)s[j]) >= 0 && hexd((char)s[j]) < base) n = n * base + hexd((char)s[j++]);
+            if (s[j] == ';' && j > (base == 16 ? 3 : 2)) {
                 *p += j + 1;
-                return (n >= 32 && n < 127) || (n >= 160 && n < 256) ? (char)n : n == 8217 || n == 8216 ? '\'' : n == 8212 || n == 8211 ? '-' :
-                       n == 8226 ? '\267' : n == 8220 || n == 8221 ? '"' : n == 8230 ? '.' : n == 8594 ? '>' : n == 8592 ? '<' : n == 8364 ? 'E' : ' ';
+                if (n >= 0x80 && n < 0xA0) n = cp1252[n - 0x80];
+                if (n == 0xA0) n = ' ';
+                if (n == 0xAD) return 0;
+                if ((n < 32 && n != 9 && n != 10 && n != 13) || n > 0x10FFFF || (n >= 0xD800 && n < 0xE000)) n = 0xFFFD;
+                return utf8_put(n, out);
             }
         }
     }
-    if (*s < 128) { (*p)++; return (char)*s; }
+    if (*s < 128) { (*p)++; out[0] = (char)*s; return 1; }
+    {
+        const char *q = *p;
+        c = utf8_get(&q);
+        if (q - *p > 1) {                                   /* UTF-8 valido: si copia com'e' */
+            int n = (int)(q - *p);
+            *p = q;
+            if (c == 0xA0) { out[0] = ' '; return 1; }
+            if (c == 0xAD) return 0;
+            memcpy(out, s, n);
+            return n;
+        }
+    }
     (*p)++;
-    if ((*s == 0xC2 || *s == 0xC3) && s[1]) {
-        (*p)++;
-        return (char)(*s == 0xC2 ? s[1] : s[1] + 0x40);
-    }
-    if (*s == 0xE2 && s[1] == 0x80 && s[2]) {
-        unsigned char c = s[2];
-        *p += 2;
-        return c == 0x98 || c == 0x99 ? '\'' : c == 0x9C || c == 0x9D ? '"' : c == 0xA2 ? '\267' : c == 0xA6 ? '.' :
-               c == 0x93 || c == 0x94 || c == 0x90 || c == 0x91 ? '-' : c == 0xB9 ? '<' : c == 0xBA ? '>' : ' ';
-    }
-    while ((**p & 0xC0) == 0x80) (*p)++;
-    return ' ';
+    c = *s < 0xA0 ? cp1252[*s - 0x80] : *s;
+    if (c == 0xA0) c = ' ';
+    return utf8_put(c, out);
 }
 
 /* ---------- costruzione dell'albero ---------- */
@@ -762,10 +784,10 @@ static void parse_html(const char *html, const char *base)
                 for (q = p; *q && !(q[0] == '<' && q[1] == '/' && starts(q + 2, "textarea")); q++) ;
                 len = (int)(q - p);
                 at = plen;
-                if (len < 600 && plen + len + 2 < POOL_MAX) {
+                if (len < 600 && plen + len * 3 + 2 < POOL_MAX) {
                     const char *s = p;
                     int o = 0;
-                    while (s < q) P[at + o++] = decode(&s);
+                    while (s < q) o += decode(&s, P + at + o);
                     P[at + o] = 0;
                     plen += o + 1;
                     if (N[stk[sp - 1]].tag == T_TEXTAREA && N[stk[sp - 1]].field)     /* testo iniziale = valore */
@@ -786,11 +808,18 @@ static void parse_html(const char *html, const char *base)
         } else {
             int at = plen, o = 0;
             if (plen + 2 >= POOL_MAX) break;
-            while (*p && *p != '<' && plen + o + 2 < POOL_MAX) P[at + o++] = decode(&p);
+            while (*p && *p != '<' && plen + o + 6 < POOL_MAX) o += decode(&p, P + at + o);
             if (in_title) {
                 int k = str_len(D->title), j;
                 for (j = 0; j < o && k < 62; j++)
                     if (P[at + j] != '\n' && P[at + j] != '\r' && (k || P[at + j] != ' ')) D->title[k++] = P[at + j];
+                while (k && ((u8)D->title[k - 1] & 0x80)) {          /* niente pezzi di carattere in fondo */
+                    int b = k - 1, need;
+                    while (b > 0 && ((u8)D->title[b] & 0xC0) == 0x80) b--;
+                    need = (u8)D->title[b] >= 0xF0 ? 4 : (u8)D->title[b] >= 0xE0 ? 3 : (u8)D->title[b] >= 0xC0 ? 2 : 1;
+                    if (k - b >= need) break;
+                    k = b;
+                }
                 D->title[k] = 0;
             } else if (o) {
                 int before = nnodes;
@@ -823,7 +852,7 @@ void doc_clear(Doc *d)
 {
     int i;
     DomStore *s = (DomStore *)d->dom;
-    for (i = 0; i < d->image_count; i++) kfree(d->images[i].pixels);
+    for (i = 0; i < d->image_count; i++) { kfree(d->images[i].pixels); kfree(d->images[i].clip); }
     kfree(d->items);
     kfree(d->text);
     if (s) { kfree(s->nodes); kfree(s->pool); kfree(s); }

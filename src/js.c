@@ -49,51 +49,47 @@ void js_console_write(const char *s, int n)
 const char *js_console_text(void) { return console_buf; }
 void js_console_clear(void) { console_len = 0; console_buf[0] = 0; }
 
-/* ---------- testo: la pagina e' in Latin-1, JavaScript in UTF-8 ---------- */
+/* ---------- testo: la pagina e JavaScript sono in UTF-8 ----------
+   Nella pagina ci puo' essere qualche byte Latin-1 (vecchie pagine, testi del sistema): diventa il carattere giusto. */
 
 static JSValue lat_str(JSContext *ctx, const char *s, int n)
 {
     static char buf[65536];
     char *b = buf;
-    int i, o = 0;
+    const char *end;
+    int o = 0;
     JSValue v;
     if (n < 0) n = str_len(s);
-    if (n * 2 + 1 > (int)sizeof(buf)) b = kmalloc((u64)n * 2 + 1);
+    end = s + n;
+    if (n * 2 + 4 > (int)sizeof(buf)) b = kmalloc((u64)n * 2 + 4);
     if (!b) return JS_NewString(ctx, "");
-    for (i = 0; i < n; i++) {
-        u8 c = (u8)s[i];
-        if (c < 0x80) b[o++] = (char)c;
-        else { b[o++] = (char)(0xC0 | (c >> 6)); b[o++] = (char)(0x80 | (c & 63)); }
+    while (s < end) {
+        const char *q = s;
+        u32 c = utf8_get(&q);
+        if (q == s) { q = s + 1; c = 0; }                   /* uno zero in mezzo */
+        if (q > end) { c = (u8)*s; q = s + 1; }           /* carattere tagliato in fondo */
+        o += utf8_put(c, b + o);
+        s = q;
     }
     v = JS_NewStringLen(ctx, b, o);
     if (b != buf) kfree(b);
     return v;
 }
 
-/* UTF-8 -> Latin-1 sul posto; i caratteri fuori da Latin-1 diventano '?' o simili */
+/* UTF-8 lungo n: se in fondo c'e' un pezzo di carattere lo toglie */
 static int to_lat(char *s, int n)
 {
-    int i = 0, o = 0;
-    while (i < n) {
-        u8 c = (u8)s[i];
-        if (c < 0x80) { s[o++] = (char)c; i++; continue; }
-        if ((c & 0xE0) == 0xC0 && i + 1 < n) { s[o++] = (char)(((c & 31) << 6) | (s[i + 1] & 63)); i += 2; continue; }
-        if ((c & 0xF0) == 0xE0 && i + 2 < n) {
-            u32 u = ((c & 15) << 12) | ((s[i + 1] & 63) << 6) | (s[i + 2] & 63);
-            s[o++] = u == 0x2019 || u == 0x2018 ? '\'' : u == 0x201C || u == 0x201D ? '"' : u == 0x2013 || u == 0x2014 ? '-' :
-                     u == 0x2026 ? '.' : u == 0x20AC ? 'E' : u == 0xA0 ? ' ' : '?';
-            i += 3;
-            continue;
-        }
-        s[o++] = '?';
-        i++;
-        while (i < n && ((u8)s[i] & 0xC0) == 0x80) i++;
+    int b = n - 1, need;
+    while (b >= 0 && b > n - 4 && ((u8)s[b] & 0xC0) == 0x80) b--;
+    if (b >= 0 && ((u8)s[b] & 0x80)) {
+        need = (u8)s[b] >= 0xF0 ? 4 : (u8)s[b] >= 0xE0 ? 3 : (u8)s[b] >= 0xC0 ? 2 : 1;
+        if (n - b < need) n = b;
     }
-    s[o] = 0;
-    return o;
+    s[n] = 0;
+    return n;
 }
 
-/* stringa JavaScript -> Latin-1 in un buffer (troncata a max) */
+/* stringa JavaScript -> UTF-8 in un buffer (troncata a max senza spezzare caratteri) */
 static int arg_lat(JSContext *ctx, JSValueConst v, char *out, int max)
 {
     size_t len;
@@ -106,6 +102,8 @@ static int arg_lat(JSContext *ctx, JSValueConst v, char *out, int max)
     return to_lat(out, n);
 }
 
+#define arg_text arg_lat
+
 /* ---------- la pagina ---------- */
 
 static JSRuntime *page_rt;
@@ -113,6 +111,68 @@ static JSContext *page_ctx;
 static Doc *page_doc;
 static int dirty;
 static long long next_timer = -1;       /* ms del prossimo timer, -1 nessuno */
+
+/* ---------- worker: contesti in piu' nello stesso motore, con messaggi in coda ---------- */
+#define WK_MAX 8
+#define QUEUE_MAX (32 * 1024 * 1024)
+typedef struct Msg { struct Msg *next; char type; int len; char data[1]; } Msg;
+typedef struct {
+    int used, ending;
+    JSContext *ctx;
+    JSValue tig;
+    int tig_set;
+    long long next_timer;
+    Msg *in, *in_last, *out, *out_last;
+    int in_bytes, out_bytes;
+    char url[URL_MAX], name[64];
+    char *start;                        /* codice da eseguire al primo giro */
+    int start_len, start_module;
+} Worker;
+static Worker wks[WK_MAX + 1];          /* 0 e' la pagina */
+static int wk_of(JSContext *ctx) { return ctx ? (int)(u64)JS_GetContextOpaque(ctx) : 0; }
+static JSContext *ctx_of(int k) { return k > 0 && k <= WK_MAX && wks[k].used ? wks[k].ctx : k == 0 ? page_ctx : 0; }
+
+static void msg_push(Msg **first, Msg **last, int *bytes, char type, const char *data, int len)
+{
+    Msg *m;
+    if (*bytes + len > QUEUE_MAX) { js_console_write("Worker: troppi messaggi in coda\n", 32); return; }
+    m = kmalloc(sizeof(Msg) + (u64)len);
+    if (!m) return;
+    m->next = 0;
+    m->type = type;
+    m->len = len;
+    memcpy(m->data, data, len);
+    m->data[len] = 0;
+    if (*last) (*last)->next = m; else *first = m;
+    *last = m;
+    *bytes += len;
+}
+static Msg *msg_pop(Msg **first, Msg **last, int *bytes)
+{
+    Msg *m = *first;
+    if (!m) return 0;
+    *first = m->next;
+    if (!*first) *last = 0;
+    *bytes -= m->len;
+    return m;
+}
+
+/* eventi dei WebSocket: arrivano dalla rete, si consegnano nel ciclo (js_poll) */
+typedef struct WsEv { struct WsEv *next; int id, type, a, n; char data[1]; } WsEv;     /* type 0 aperto, 1 messaggio, 2 chiuso */
+static WsEv *wsev_first, *wsev_last;
+static void wsev_push(int id, int type, int a, const void *data, int n)
+{
+    WsEv *e = kmalloc(sizeof(WsEv) + (u64)n);
+    if (!e) return;
+    e->next = 0; e->id = id; e->type = type; e->a = a; e->n = n;
+    if (n) memcpy(e->data, data, n);
+    e->data[n] = 0;
+    if (wsev_last) wsev_last->next = e; else wsev_first = e;
+    wsev_last = e;
+}
+void js_ws_open(int id, const char *protocol) { wsev_push(id, 0, 0, protocol, str_len(protocol)); }
+void js_ws_message(int id, const u8 *data, int n, int text) { wsev_push(id, 1, text, data, n); }
+void js_ws_close(int id, int code, const char *reason, int clean) { wsev_push(id, 2, code | (clean ? 0x10000 : 0), reason, str_len(reason)); }
 
 static int node_arg(JSContext *ctx, JSValueConst v)
 {
@@ -370,7 +430,11 @@ static JSValue f_navigate(JSContext *ctx, JSValueConst t, int argc, JSValueConst
     return JS_UNDEFINED;
 }
 static JSValue f_url(JSContext *ctx, JSValueConst t, int argc, JSValueConst *a)
-{ (void)t; (void)argc; (void)a; return lat_str(ctx, web_page_url(), -1); }
+{
+    int k = wk_of(ctx);
+    (void)t; (void)argc; (void)a;
+    return lat_str(ctx, k ? wks[k].url : web_page_url(), -1);
+}
 static JSValue f_title(JSContext *ctx, JSValueConst t, int argc, JSValueConst *a)
 {
     (void)t;
@@ -392,7 +456,8 @@ static JSValue f_timer(JSContext *ctx, JSValueConst t, int argc, JSValueConst *a
     double ms = -1;
     (void)t; (void)argc;
     JS_ToFloat64(ctx, &ms, a[0]);
-    next_timer = ms < 0 ? -1 : (long long)ms;
+    if (wk_of(ctx)) wks[wk_of(ctx)].next_timer = ms < 0 ? -1 : (long long)ms;
+    else next_timer = ms < 0 ? -1 : (long long)ms;
     return JS_UNDEFINED;
 }
 static JSValue f_viewport(JSContext *ctx, JSValueConst t, int argc, JSValueConst *a)
@@ -421,6 +486,7 @@ static JSValue f_request(JSContext *ctx, JSValueConst t, int argc, JSValueConst 
         body = JS_GetUint8Array(ctx, &blen, a[4]);
         if (!body) { JS_FreeValue(ctx, JS_GetException(ctx)); blen = 0; }
     }
+    id = (id & 0xffffff) | (wk_of(ctx) << 24);                /* la risposta torna al worker giusto */
     return JS_NewBool(ctx, web_request(id, method, url, headers, body, (int)blen));
 }
 /* TextEncoder e TextDecoder: stringa <-> byte UTF-8 */
@@ -502,6 +568,8 @@ static JSValue f_canvas_size(JSContext *ctx, JSValueConst t, int argc, JSValueCo
     if (!px) return JS_ThrowOutOfMemory(ctx);
     memset(px, 0, (u64)w * h * 4);
     kfree(im->pixels);
+    kfree(im->clip);
+    im->clip = 0;
     im->pixels = px;
     im->w = w;
     im->h = h;
@@ -511,40 +579,213 @@ static JSValue f_canvas_size(JSContext *ctx, JSValueConst t, int argc, JSValueCo
     return JS_UNDEFINED;
 }
 
-/* riempie i poligoni (punti x,y; NaN separa i sottopercorsi) con 4 sotto-righe per pixel: bordi morbidi */
-typedef struct { double x0, y0, x1, y1; int dir; } Edge;
-static JSValue f_canvas_fill(JSContext *ctx, JSValueConst t, int argc, JSValueConst *a)
+/* ---- pittura: colore, sfumature, motivi; ritaglio; modi di fusione ---- */
+double sqrt(double);
+double atan2(double, double);
+double floor(double);
+
+typedef struct {
+    int kind;                       /* 0 colore, 1 lineare, 2 radiale, 3 conica, 4 motivo */
+    u32 color;
+    int alpha;                      /* opacita' globale per sfumature e motivi */
+    double inv[6], p[6];            /* inv: dal dispositivo allo spazio della sfumatura */
+    u32 lut[256];
+    Image *src;
+    int rep;                        /* motivo: bit 0 ripete in x, bit 1 in y */
+} Paint;
+
+static double num_at(JSContext *ctx, JSValueConst arr, int i)
 {
-    Image *im = canvas_of(ctx, a[0]);
-    JSValue arr = a[1];
-    u32 color = 0;
-    int rule = 0, n = 0, i, ne = 0, y, y0 = 1 << 30, y1 = -(1 << 30), alpha;
-    double *pt = 0, cross[512];
-    int wind[512];
-    Edge *e = 0;
-    static int cov[2050];
-    (void)t; (void)argc;
-    if (!im) return JS_UNDEFINED;
-    JS_ToUint32(ctx, &color, a[2]);
-    JS_ToInt32(ctx, &rule, a[3]);
-    alpha = (int)(color >> 24);
-    if (!alpha) return JS_UNDEFINED;
-    {
-        int64_t len = 0;
-        JS_GetLength(ctx, arr, &len);
-        if (len < 6 || len > 400000) return JS_UNDEFINED;
-        n = (int)len;
-        pt = kmalloc((u64)n * sizeof(double));
-        e = kmalloc((u64)n * sizeof(Edge));
-        if (!pt || !e) { kfree(pt); kfree(e); return JS_ThrowOutOfMemory(ctx); }
-        for (i = 0; i < n; i++) {
-            JSValue v = JS_GetPropertyUint32(ctx, arr, (u32)i);
-            JS_ToFloat64(ctx, &pt[i], v);
-            JS_FreeValue(ctx, v);
-        }
+    double d = 0;
+    JSValue v = JS_GetPropertyUint32(ctx, arr, (u32)i);
+    JS_ToFloat64(ctx, &d, v);
+    JS_FreeValue(ctx, v);
+    return d;
+}
+
+static u32 mix(u32 a, u32 b, double t)
+{
+    u32 r = 0;
+    int i;
+    for (i = 0; i < 32; i += 8) {
+        double x = (double)((a >> i) & 255), y = (double)((b >> i) & 255);
+        int v = (int)(x + (y - x) * t + 0.5);
+        r |= (u32)(v < 0 ? 0 : v > 255 ? 255 : v) << i;
     }
-    /* lati, chiudendo ogni sottopercorso */
-    {
+    return r;
+}
+
+/* JS manda [tipo, inv(6), parametri..., numero di tappe, (posizione, colore)...] oppure [4, inv(6), immagine, ripetizione] */
+static int paint_read(JSContext *ctx, JSValueConst desc, u32 color, Paint *pa)
+{
+    int i, np, ns, at;
+    memset(pa, 0, sizeof(*pa));
+    pa->color = color;
+    pa->alpha = (int)(color >> 24);
+    if (!JS_IsObject(desc)) return 1;
+    pa->kind = (int)num_at(ctx, desc, 0);
+    for (i = 0; i < 6; i++) pa->inv[i] = num_at(ctx, desc, 1 + i);
+    if (pa->kind == 4) {
+        JSValue s = JS_GetPropertyUint32(ctx, desc, 7);
+        pa->src = canvas_of(ctx, s);
+        JS_FreeValue(ctx, s);
+        pa->rep = (int)num_at(ctx, desc, 8);
+        return pa->src && pa->src->pixels;
+    }
+    np = pa->kind == 1 ? 4 : pa->kind == 2 ? 6 : pa->kind == 3 ? 3 : 0;
+    if (!np) { pa->kind = 0; return 1; }
+    for (i = 0; i < np; i++) pa->p[i] = num_at(ctx, desc, 7 + i);
+    at = 7 + np;
+    ns = (int)num_at(ctx, desc, at++);
+    if (ns <= 0 || ns > 256) return 0;
+    for (i = 0; i < 256; i++) {
+        double t = i / 255.0, o0 = num_at(ctx, desc, at), o1;
+        int k;
+        u32 c0 = (u32)num_at(ctx, desc, at + 1), c1;
+        if (t <= o0 || ns == 1) { pa->lut[i] = c0; continue; }
+        for (k = 1; k < ns; k++) {
+            o1 = num_at(ctx, desc, at + 2 * k);
+            c1 = (u32)num_at(ctx, desc, at + 2 * k + 1);
+            if (t <= o1) break;
+            o0 = o1;
+            c0 = c1;
+        }
+        if (k == ns) pa->lut[i] = c0;
+        else pa->lut[i] = o1 > o0 ? mix(c0, c1, (t - o0) / (o1 - o0)) : c1;
+    }
+    return 1;
+}
+
+/* colore (ARGB) nel punto x, y del canvas; alfa 0 fuori dalla sfumatura */
+static u32 paint_at(const Paint *pa, double x, double y)
+{
+    double u, v, t = 0;
+    u32 c;
+    if (!pa->kind) return pa->color;
+    u = pa->inv[0] * x + pa->inv[2] * y + pa->inv[4];
+    v = pa->inv[1] * x + pa->inv[3] * y + pa->inv[5];
+    if (pa->kind == 1) {
+        double dx = pa->p[2] - pa->p[0], dy = pa->p[3] - pa->p[1], l = dx * dx + dy * dy;
+        t = l > 0 ? ((u - pa->p[0]) * dx + (v - pa->p[1]) * dy) / l : 0;
+    } else if (pa->kind == 2) {                                  /* due cerchi: il t piu' grande con raggio >= 0 */
+        double cx = pa->p[3] - pa->p[0], cy = pa->p[4] - pa->p[1], dr = pa->p[5] - pa->p[2];
+        double px = u - pa->p[0], py = v - pa->p[1];
+        double A = cx * cx + cy * cy - dr * dr, B = px * cx + py * cy + pa->p[2] * dr, C = px * px + py * py - pa->p[2] * pa->p[2];
+        if (A > -1e-9 && A < 1e-9) {
+            if (B == 0) return 0;
+            t = C / (2 * B);
+        } else {
+            double d = B * B - A * C, s, t1, t2;
+            if (d < 0) return 0;
+            s = sqrt(d);
+            t1 = (B + s) / A;
+            t2 = (B - s) / A;
+            t = t1 > t2 ? t1 : t2;
+            if (pa->p[2] + t * dr < 0) t = t1 > t2 ? t2 : t1;
+        }
+        if (pa->p[2] + t * dr < 0) return 0;
+    } else if (pa->kind == 3) {
+        t = (atan2(v - pa->p[2], u - pa->p[1]) - pa->p[0]) / 6.283185307179586;
+        t -= floor(t);
+    } else if (pa->kind == 4) {
+        Image *s = pa->src;
+        int sx = (int)floor(u), sy = (int)floor(v);
+        if (pa->rep & 1) { sx %= s->w; if (sx < 0) sx += s->w; } else if (sx < 0 || sx >= s->w) return 0;
+        if (pa->rep & 2) { sy %= s->h; if (sy < 0) sy += s->h; } else if (sy < 0 || sy >= s->h) return 0;
+        c = s->pixels[sy * s->w + sx];
+        return (c & 0xffffff) | ((u32)((int)(c >> 24) * pa->alpha / 255) << 24);
+    }
+    if (t < 0) t = 0;
+    if (t > 1) t = 1;
+    c = pa->lut[(int)(t * 255 + 0.5)];
+    return (c & 0xffffff) | ((u32)((int)(c >> 24) * pa->alpha / 255) << 24);
+}
+
+/* fusione in spazio premoltiplicato: d sotto, s sopra con opacita' sa (0..255) */
+static u32 blend(u32 d, u32 s, int sa, int op)
+{
+    int da = (int)(d >> 24), ra, i, sc, dc, rc[3];
+    if (op == 0) return over(d, s, sa);
+    switch (op) {
+    case 1: ra = sa * (255 - da) / 255 + da; break;                 /* destination-over */
+    case 2: ra = da * (255 - sa) / 255; break;                      /* destination-out */
+    case 3: ra = da * sa / 255; break;                              /* destination-in */
+    case 4: ra = sa * da / 255; break;                              /* source-in */
+    case 5: ra = da; break;                                         /* source-atop */
+    case 6: ra = sa + da > 255 ? 255 : sa + da; break;              /* lighter */
+    case 7: ra = sa; break;                                         /* copy */
+    case 8: ra = sa * (255 - da) / 255 + da * (255 - sa) / 255; break; /* xor */
+    default: ra = sa + da * (255 - sa) / 255; break;                /* multiply, screen, darken, lighten */
+    }
+    if (ra <= 0) return 0;
+    for (i = 0; i < 3; i++) {
+        int sh = 16 - 8 * i, v;
+        sc = (int)((s >> sh) & 255) * sa / 255;
+        dc = (int)((d >> sh) & 255) * da / 255;
+        switch (op) {
+        case 1: v = sc * (255 - da) / 255 + dc; break;
+        case 2: v = dc * (255 - sa) / 255; break;
+        case 3: v = dc * sa / 255; break;
+        case 4: v = sc * da / 255; break;
+        case 5: v = sc * da / 255 + dc * (255 - sa) / 255; break;
+        case 6: v = sc + dc; break;
+        case 7: v = sc; break;
+        case 8: v = sc * (255 - da) / 255 + dc * (255 - sa) / 255; break;
+        case 9: v = sc * dc / 255 + sc * (255 - da) / 255 + dc * (255 - sa) / 255; break;
+        case 10: v = sc + dc - sc * dc / 255; break;
+        case 11: case 12: {
+            int a1 = sc * da, a2 = dc * sa;
+            v = (op == 11 ? (a1 < a2 ? a1 : a2) : (a1 > a2 ? a1 : a2)) / 255 + sc * (255 - da) / 255 + dc * (255 - sa) / 255;
+            break; }
+        default: v = sc + dc * (255 - sa) / 255; break;
+        }
+        v = v * 255 / ra;
+        rc[i] = v > 255 ? 255 : v < 0 ? 0 : v;
+    }
+    return ((u32)(ra > 255 ? 255 : ra) << 24) | ((u32)rc[0] << 16) | ((u32)rc[1] << 8) | (u32)rc[2];
+}
+
+/* un pixel del canvas: copertura cov 0..256, rispettando il ritaglio */
+static void put_px(Image *im, int x, int y, u32 s, int cov, int op)
+{
+    u32 *p = &im->pixels[y * im->w + x];
+    int sa;
+    if (cov <= 0) return;
+    if (im->clip) cov = cov * im->clip[y * im->w + x] / 255;
+    if (cov <= 0) return;
+    sa = (int)(s >> 24) * cov / 256;
+    if (sa <= 0 && (op == 0 || op == 1 || op == 6 || op >= 9)) return;
+    *p = blend(*p, s, sa, op);
+}
+
+/* poligoni (punti x,y; NaN separa i sottopercorsi) -> copertura per riga, 4 sotto-righe per pixel: bordi morbidi */
+typedef struct { double x0, y0, x1, y1; int dir; } Edge;
+typedef void (*RowFn)(void *ud, int y, int x0, int x1, const int *cov);
+static int cov_row[2050];
+
+static int read_points(JSContext *ctx, JSValueConst arr, double **out)
+{
+    int64_t len = 0;
+    int i, n;
+    double *pt;
+    *out = 0;
+    JS_GetLength(ctx, arr, &len);
+    if (len < 6 || len > 400000) return 0;
+    n = (int)len;
+    pt = kmalloc((u64)n * sizeof(double));
+    if (!pt) return -1;
+    for (i = 0; i < n; i++) pt[i] = num_at(ctx, arr, i);
+    *out = pt;
+    return n;
+}
+
+static int rasterize(const double *pt, int n, int rule, int W, int H, RowFn fn, void *ud)
+{
+    double cross[512];
+    int wind[512], ne = 0, i, y, y0 = 1 << 30, y1 = -(1 << 30);
+    Edge *e = kmalloc((u64)n * sizeof(Edge));
+    if (!e) return -1;
+    {                                                       /* lati, chiudendo ogni sottopercorso */
         int start = -1, prev = -1;
         for (i = 0; i + 1 < n + 2; i += 2) {
             int end = i + 1 >= n || pt[i] != pt[i] || pt[i + 1] != pt[i + 1], k;
@@ -554,10 +795,10 @@ static JSValue f_canvas_fill(JSContext *ctx, JSValueConst t, int argc, JSValueCo
                 if (k == 1 && !end) break;
                 if (p0 < 0 || p1 < 0 || p0 == p1) continue;
                 ax = pt[p0]; ay = pt[p0 + 1]; bx = pt[p1]; by = pt[p1 + 1];
-                if (ay == by) continue;
+                if (ay == by || ax != ax || bx != bx) continue;
                 e[ne].x0 = ax; e[ne].y0 = ay; e[ne].x1 = bx; e[ne].y1 = by;
                 e[ne].dir = by > ay ? 1 : -1;
-                if ((ay < by ? ay : by) < y0) y0 = (int)(ay < by ? ay : by);
+                if ((ay < by ? ay : by) < y0) y0 = (int)floor(ay < by ? ay : by);
                 if ((ay > by ? ay : by) + 1 > y1) y1 = (int)(ay > by ? ay : by) + 1;
                 ne++;
             }
@@ -567,9 +808,9 @@ static JSValue f_canvas_fill(JSContext *ctx, JSValueConst t, int argc, JSValueCo
         }
     }
     if (y0 < 0) y0 = 0;
-    if (y1 > im->h) y1 = im->h;
+    if (y1 > H) y1 = H;
     for (y = y0; y < y1; y++) {
-        int s, x, minx = im->w, maxx = -1;
+        int s, x, minx = W, maxx = -1;
         for (s = 0; s < 4; s++) {
             double sy = y + (s + 0.5) / 4.0;
             int nc = 0, k, w = 0;
@@ -592,33 +833,96 @@ static JSValue f_canvas_fill(JSContext *ctx, JSValueConst t, int argc, JSValueCo
                     double xa = cross[k], xb = cross[k + 1];
                     int ia, ib;
                     if (xa < 0) xa = 0;
-                    if (xb > im->w) xb = im->w;
+                    if (xb > W) xb = W;
                     if (xb <= xa) continue;
                     ia = (int)xa;
                     ib = (int)xb;
                     if (ia < minx) minx = ia;
                     if (ib > maxx) maxx = ib;
-                    if (ia == ib) { cov[ia] += (int)((xb - xa) * 64); continue; }
-                    cov[ia] += (int)((ia + 1 - xa) * 64);
-                    for (x = ia + 1; x < ib; x++) cov[x] += 64;
-                    if (ib < im->w) cov[ib] += (int)((xb - ib) * 64);
+                    if (ia == ib) { cov_row[ia] += (int)((xb - xa) * 64); continue; }
+                    cov_row[ia] += (int)((ia + 1 - xa) * 64);
+                    for (x = ia + 1; x < ib; x++) cov_row[x] += 64;
+                    if (ib < W) cov_row[ib] += (int)((xb - ib) * 64);
                 }
             }
         }
-        if (maxx >= im->w) maxx = im->w - 1;
-        for (x = minx; x <= maxx; x++) {
-            int c = cov[x];
-            cov[x] = 0;
-            if (c > 256) c = 256;
-            if (c > 0) {
-                u32 *p = &im->pixels[y * im->w + x];
-                *p = over(*p, color, alpha * c / 256);
-            }
+        if (maxx >= W) maxx = W - 1;
+        if (maxx >= minx) {
+            for (x = minx; x <= maxx; x++) if (cov_row[x] > 256) cov_row[x] = 256;
+            fn(ud, y, minx, maxx, cov_row);
+            for (x = minx; x <= maxx; x++) cov_row[x] = 0;
         }
     }
-    kfree(pt);
     kfree(e);
+    return 0;
+}
+
+typedef struct { Image *im; Paint *pa; int op; } FillJob;
+static void fill_row(void *ud, int y, int x0, int x1, const int *cov)
+{
+    FillJob *j = ud;
+    int x;
+    for (x = x0; x <= x1; x++)
+        if (cov[x] > 0) put_px(j->im, x, y, j->pa->kind ? paint_at(j->pa, x + 0.5, y + 0.5) : j->pa->color, cov[x], j->op);
+}
+
+/* canvasFill(canvas, punti, colore, regola, pittura, modo) */
+static JSValue f_canvas_fill(JSContext *ctx, JSValueConst t, int argc, JSValueConst *a)
+{
+    Image *im = canvas_of(ctx, a[0]);
+    u32 color = 0;
+    int rule = 0, op = 0, n;
+    double *pt;
+    Paint pa;
+    FillJob job;
+    (void)t;
+    if (!im || !im->pixels || im->w > 2048) return JS_UNDEFINED;
+    JS_ToUint32(ctx, &color, a[2]);
+    JS_ToInt32(ctx, &rule, a[3]);
+    if (argc > 5) JS_ToInt32(ctx, &op, a[5]);
+    if (!paint_read(ctx, argc > 4 ? a[4] : JS_UNDEFINED, color, &pa)) return JS_UNDEFINED;
+    if (!pa.alpha && (op == 0 || op == 1 || op == 6 || op >= 9)) return JS_UNDEFINED;
+    n = read_points(ctx, a[1], &pt);
+    if (n < 0) return JS_ThrowOutOfMemory(ctx);
+    if (!n) return JS_UNDEFINED;
+    job.im = im;
+    job.pa = &pa;
+    job.op = op;
+    rasterize(pt, n, rule, im->w, im->h, fill_row, &job);
+    kfree(pt);
     ui_request_redraw();
+    return JS_UNDEFINED;
+}
+
+/* canvasClip(canvas, punti, regola): restringe il ritaglio; senza punti lo toglie */
+typedef struct { u8 *m; int w; } ClipJob;
+static void clip_row(void *ud, int y, int x0, int x1, const int *cov)
+{
+    ClipJob *j = ud;
+    int x;
+    for (x = x0; x <= x1; x++) j->m[y * j->w + x] = (u8)(cov[x] * 255 / 256);
+}
+static JSValue f_canvas_clip(JSContext *ctx, JSValueConst t, int argc, JSValueConst *a)
+{
+    Image *im = canvas_of(ctx, a[0]);
+    int rule = 0, n, i;
+    double *pt;
+    ClipJob job;
+    (void)t; (void)argc;
+    if (!im || !im->pixels || im->w > 2048) return JS_UNDEFINED;
+    if (!JS_IsObject(a[1])) { kfree(im->clip); im->clip = 0; return JS_UNDEFINED; }
+    JS_ToInt32(ctx, &rule, a[2]);
+    job.w = im->w;
+    job.m = kmalloc((u64)im->w * im->h);
+    if (!job.m) return JS_ThrowOutOfMemory(ctx);
+    memset(job.m, 0, (u64)im->w * im->h);
+    n = read_points(ctx, a[1], &pt);
+    if (n < 0) { kfree(job.m); return JS_ThrowOutOfMemory(ctx); }
+    if (n) { rasterize(pt, n, rule, im->w, im->h, clip_row, &job); kfree(pt); }
+    if (im->clip) {
+        for (i = 0; i < im->w * im->h; i++) im->clip[i] = (u8)(im->clip[i] * job.m[i] / 255);
+        kfree(job.m);
+    } else im->clip = job.m;
     return JS_UNDEFINED;
 }
 
@@ -640,21 +944,24 @@ static JSValue f_canvas_clear(JSContext *ctx, JSValueConst t, int argc, JSValueC
     return JS_UNDEFINED;
 }
 
-/* testo con i caratteri del sistema: x, y in alto a sinistra */
+/* testo con i caratteri del sistema: x, y in alto a sinistra; canvasText(canvas, testo, x, y, colore, font, pittura, modo) */
 static JSValue f_canvas_text(JSContext *ctx, JSValueConst t, int argc, JSValueConst *a)
 {
     Image *im = canvas_of(ctx, a[0]);
-    char text[512];
+    char text[1024];
     double fx = 0, fy = 0;
     u32 color = 0, *tmp;
-    int font = F_BODY, tw, th, x0, y0, i, j;
-    (void)t; (void)argc;
-    if (!im) return JS_UNDEFINED;
-    arg_lat(ctx, a[1], text, sizeof(text));
+    int font = F_BODY, tw, th, x0, y0, i, j, op = 0;
+    Paint pa;
+    (void)t;
+    if (!im || !im->pixels) return JS_UNDEFINED;
+    arg_text(ctx, a[1], text, sizeof(text));
     JS_ToFloat64(ctx, &fx, a[2]);
     JS_ToFloat64(ctx, &fy, a[3]);
     JS_ToUint32(ctx, &color, a[4]);
     JS_ToInt32(ctx, &font, a[5]);
+    if (argc > 7) JS_ToInt32(ctx, &op, a[7]);
+    if (!paint_read(ctx, argc > 6 ? a[6] : JS_UNDEFINED, color, &pa)) return JS_UNDEFINED;
     if (font < 0 || font > F_SERIF_BIG) font = F_BODY;
     tw = ui_width(text, font) + 2;
     th = ui_height(font) + 2;
@@ -665,15 +972,15 @@ static JSValue f_canvas_text(JSContext *ctx, JSValueConst t, int argc, JSValueCo
     gfx_target(tmp, tw, th);                                /* bianco su nero: il rosso dice quanto copre */
     ui_text(0, 0, text, 0xffffff, font);
     gfx_target(0, 0, 0);
-    x0 = (int)(fx + (fx < 0 ? -0.5 : 0.5));
-    y0 = (int)(fy + (fy < 0 ? -0.5 : 0.5));
+    x0 = (int)floor(fx + 0.5);
+    y0 = (int)floor(fy + 0.5);
     for (j = 0; j < th; j++) {
         int y = y0 + j;
         if (y < 0 || y >= im->h) continue;
         for (i = 0; i < tw; i++) {
             int x = x0 + i, c = (int)((tmp[j * tw + i] >> 16) & 255);
             if (x < 0 || x >= im->w || !c) continue;
-            im->pixels[y * im->w + x] = over(im->pixels[y * im->w + x], color, (int)(color >> 24) * c / 255);
+            put_px(im, x, y, pa.kind ? paint_at(&pa, x + 0.5, y + 0.5) : pa.color, c * 256 / 255, op);
         }
     }
     kfree(tmp);
@@ -685,7 +992,7 @@ static JSValue f_text_width(JSContext *ctx, JSValueConst t, int argc, JSValueCon
     char text[1024];
     int font = F_BODY;
     (void)t; (void)argc;
-    arg_lat(ctx, a[0], text, sizeof(text));
+    arg_text(ctx, a[0], text, sizeof(text));
     JS_ToInt32(ctx, &font, a[1]);
     if (font < 0 || font > F_SERIF_BIG) font = F_BODY;
     return JS_NewInt32(ctx, ui_width(text, font));
@@ -712,7 +1019,7 @@ static JSValue f_canvas_get(JSContext *ctx, JSValueConst t, int argc, JSValueCon
     b = kmalloc((u64)v[2] * v[3] * 4);
     if (!b) return JS_ThrowOutOfMemory(ctx);
     memset(b, 0, (u64)v[2] * v[3] * 4);
-    for (j = 0; im && j < v[3]; j++) {
+    for (j = 0; im && im->pixels && j < v[3]; j++) {
         int y = v[1] + j;
         if (y < 0 || y >= im->h) continue;
         for (i = 0; i < v[2]; i++) {
@@ -728,7 +1035,7 @@ static JSValue f_canvas_get(JSContext *ctx, JSValueConst t, int argc, JSValueCon
     kfree(b);
     return r;
 }
-/* putImageData: sostituisce i pixel, senza fondere */
+/* putImageData: sostituisce i pixel, senza fondere (il ritaglio non conta, come nei browser) */
 static JSValue f_canvas_put(JSContext *ctx, JSValueConst t, int argc, JSValueConst *a)
 {
     Image *im = canvas_of(ctx, a[0]);
@@ -738,7 +1045,7 @@ static JSValue f_canvas_put(JSContext *ctx, JSValueConst t, int argc, JSValueCon
     (void)t; (void)argc;
     if (!b) { JS_FreeValue(ctx, JS_GetException(ctx)); return JS_UNDEFINED; }
     for (i = 0; i < 4; i++) { v[i] = 0; JS_ToInt32(ctx, &v[i], a[i + 2]); }
-    if (!im || (size_t)v[2] * v[3] * 4 > len) return JS_UNDEFINED;
+    if (!im || !im->pixels || (size_t)v[2] * v[3] * 4 > len) return JS_UNDEFINED;
     for (j = 0; j < v[3]; j++) {
         int y = v[1] + j;
         if (y < 0 || y >= im->h) continue;
@@ -752,31 +1059,63 @@ static JSValue f_canvas_put(JSContext *ctx, JSValueConst t, int argc, JSValueCon
     ui_request_redraw();
     return JS_UNDEFINED;
 }
-/* drawImage da un altro canvas o da un'immagine gia' scaricata, punto piu' vicino */
+/* drawImage(canvas, sorgente, sx, sy, sw, sh, dx, dy, dw, dh, opacita', matrice[6], modo, liscio):
+   ogni pixel del canvas torna nello spazio dell'immagine, cosi' rotazioni e inclinazioni funzionano */
 static JSValue f_canvas_draw(JSContext *ctx, JSValueConst t, int argc, JSValueConst *a)
 {
     Image *dst = canvas_of(ctx, a[0]), *src = canvas_of(ctx, a[1]);
-    double v[8];
-    int alpha = 255, i, j, x0, y0, x1, y1;
-    (void)t; (void)argc;
-    if (!dst || !src || !src->pixels) return JS_NewBool(ctx, 0);
+    double v[8], m[6] = {1, 0, 0, 1, 0, 0}, inv[6], det, bx0 = 1e18, by0 = 1e18, bx1 = -1e18, by1 = -1e18;
+    int alpha = 255, op = 0, smooth = 1, i, j, x0, y0, x1, y1, k;
+    (void)t;
+    if (!dst || !dst->pixels || !src || !src->pixels) return JS_NewBool(ctx, 0);
     for (i = 0; i < 8; i++) JS_ToFloat64(ctx, &v[i], a[i + 2]);
     JS_ToInt32(ctx, &alpha, a[10]);
-    if (v[2] <= 0 || v[3] <= 0 || v[6] <= 0 || v[7] <= 0) return JS_NewBool(ctx, 1);
-    x0 = (int)v[4]; y0 = (int)v[5]; x1 = (int)(v[4] + v[6]); y1 = (int)(v[5] + v[7]);
-    if (x0 < 0) x0 = 0;
-    if (y0 < 0) y0 = 0;
-    if (x1 > dst->w) x1 = dst->w;
-    if (y1 > dst->h) y1 = dst->h;
+    if (argc > 11 && JS_IsObject(a[11])) for (i = 0; i < 6; i++) m[i] = num_at(ctx, a[11], i);
+    if (argc > 12) JS_ToInt32(ctx, &op, a[12]);
+    if (argc > 13) smooth = JS_ToBool(ctx, a[13]);
+    if (v[2] == 0 || v[3] == 0 || v[6] == 0 || v[7] == 0) return JS_NewBool(ctx, 1);
+    det = m[0] * m[3] - m[1] * m[2];
+    if (det == 0) return JS_NewBool(ctx, 1);
+    inv[0] = m[3] / det; inv[1] = -m[1] / det; inv[2] = -m[2] / det; inv[3] = m[0] / det;
+    inv[4] = -(inv[0] * m[4] + inv[2] * m[5]); inv[5] = -(inv[1] * m[4] + inv[3] * m[5]);
+    for (k = 0; k < 4; k++) {                               /* rettangolo di arrivo sullo schermo del canvas */
+        double ux = v[4] + ((k & 1) ? v[6] : 0), uy = v[5] + ((k & 2) ? v[7] : 0);
+        double X = m[0] * ux + m[2] * uy + m[4], Y = m[1] * ux + m[3] * uy + m[5];
+        if (X < bx0) bx0 = X;
+        if (X > bx1) bx1 = X;
+        if (Y < by0) by0 = Y;
+        if (Y > by1) by1 = Y;
+    }
+    x0 = bx0 < 0 ? 0 : (int)bx0; y0 = by0 < 0 ? 0 : (int)by0;
+    x1 = bx1 > dst->w ? dst->w : (int)bx1 + 1; y1 = by1 > dst->h ? dst->h : (int)by1 + 1;
     for (j = y0; j < y1; j++) {
-        int sy = (int)(v[1] + (j + 0.5 - v[5]) * v[3] / v[7]);
-        if (sy < 0 || sy >= src->h) continue;
         for (i = x0; i < x1; i++) {
-            int sx = (int)(v[0] + (i + 0.5 - v[4]) * v[2] / v[6]);
+            double ux = inv[0] * (i + 0.5) + inv[2] * (j + 0.5) + inv[4], uy = inv[1] * (i + 0.5) + inv[3] * (j + 0.5) + inv[5];
+            double fx = (ux - v[4]) / v[6], fy = (uy - v[5]) / v[7], sx, sy;
             u32 c;
-            if (sx < 0 || sx >= src->w) continue;
-            c = src->pixels[sy * src->w + sx];
-            dst->pixels[j * dst->w + i] = over(dst->pixels[j * dst->w + i], c, (int)(c >> 24) * alpha / 255);
+            if (fx < 0 || fx >= 1 || fy < 0 || fy >= 1) continue;
+            sx = v[0] + fx * v[2];
+            sy = v[1] + fy * v[3];
+            if (smooth && (v[6] > v[2] * 1.01 || v[6] < v[2] * 0.99 || m[1] != 0 || m[2] != 0)) {
+                double gx = sx - 0.5, gy = sy - 0.5;           /* bilineare */
+                int ix = (int)floor(gx), iy = (int)floor(gy), q;
+                double tx = gx - ix, ty = gy - iy;
+                u32 p[4];
+                for (q = 0; q < 4; q++) {
+                    int qx = ix + (q & 1), qy = iy + (q >> 1);
+                    if (qx < 0) qx = 0;
+                    if (qy < 0) qy = 0;
+                    if (qx >= src->w) qx = src->w - 1;
+                    if (qy >= src->h) qy = src->h - 1;
+                    p[q] = src->pixels[qy * src->w + qx];
+                }
+                c = mix(mix(p[0], p[1], tx), mix(p[2], p[3], tx), ty);
+            } else {
+                int ix = (int)sx, iy = (int)sy;
+                if (ix < 0 || iy < 0 || ix >= src->w || iy >= src->h) continue;
+                c = src->pixels[iy * src->w + ix];
+            }
+            put_px(dst, i, j, c, alpha * 256 / 255, op);
         }
     }
     ui_request_redraw();
@@ -790,6 +1129,108 @@ static JSValue f_image_size(JSContext *ctx, JSValueConst t, int argc, JSValueCon
     JS_SetPropertyUint32(ctx, arr, 0, JS_NewInt32(ctx, im && im->pixels ? im->w : 0));
     JS_SetPropertyUint32(ctx, arr, 1, JS_NewInt32(ctx, im && im->pixels ? im->h : 0));
     return arr;
+}
+
+/* ---------- WebSocket (src/ws.c) ---------- */
+static JSValue f_ws_open(JSContext *ctx, JSValueConst t, int argc, JSValueConst *a)
+{
+    char url[URL_MAX], protos[256];
+    int id = 0;
+    (void)t; (void)argc;
+    JS_ToInt32(ctx, &id, a[0]);
+    arg_lat(ctx, a[1], url, sizeof(url));
+    arg_lat(ctx, a[2], protos, sizeof(protos));
+    return JS_NewBool(ctx, ws_open((id & 0xffffff) | (wk_of(ctx) << 24), url, protos));
+}
+static JSValue f_ws_send(JSContext *ctx, JSValueConst t, int argc, JSValueConst *a)
+{
+    int id = 0, text = 0;
+    size_t len = 0;
+    const u8 *b = JS_GetUint8Array(ctx, &len, a[1]);
+    (void)t; (void)argc;
+    if (!b) return JS_EXCEPTION;
+    JS_ToInt32(ctx, &id, a[0]);
+    text = JS_ToBool(ctx, a[2]) > 0;
+    return JS_NewBool(ctx, ws_send((id & 0xffffff) | (wk_of(ctx) << 24), b, (int)len, text));
+}
+static JSValue f_ws_close(JSContext *ctx, JSValueConst t, int argc, JSValueConst *a)
+{
+    int id = 0, code = 0;
+    size_t len = 0;
+    const char *r = JS_ToCStringLen(ctx, &len, a[2]);
+    char reason[128];
+    (void)t; (void)argc;
+    JS_ToInt32(ctx, &id, a[0]);
+    JS_ToInt32(ctx, &code, a[1]);
+    if (len > 123) len = 123;
+    if (r) { memcpy(reason, r, len); JS_FreeCString(ctx, r); } else len = 0;
+    reason[len] = 0;
+    ws_close((id & 0xffffff) | (wk_of(ctx) << 24), code, reason);
+    return JS_UNDEFINED;
+}
+static JSValue f_ws_buffered(JSContext *ctx, JSValueConst t, int argc, JSValueConst *a)
+{
+    int id = 0;
+    (void)t; (void)argc;
+    JS_ToInt32(ctx, &id, a[0]);
+    return JS_NewInt32(ctx, ws_buffered((id & 0xffffff) | (wk_of(ctx) << 24)));
+}
+
+/* ---------- worker ---------- */
+static JSValue f_name(JSContext *ctx, JSValueConst t, int argc, JSValueConst *a)
+{
+    (void)t; (void)argc; (void)a;
+    return JS_NewString(ctx, wks[wk_of(ctx)].name);
+}
+/* dal worker alla pagina: post(tipo, testo) */
+static JSValue f_post(JSContext *ctx, JSValueConst t, int argc, JSValueConst *a)
+{
+    int k = wk_of(ctx);
+    size_t len;
+    const char *type = JS_ToCString(ctx, a[0]), *txt = JS_ToCStringLen(ctx, &len, a[1]);
+    (void)t; (void)argc;
+    if (k && type && txt && !wks[k].ending) msg_push(&wks[k].out, &wks[k].out_last, &wks[k].out_bytes, type[0], txt, (int)len);
+    if (type) JS_FreeCString(ctx, type);
+    if (txt) JS_FreeCString(ctx, txt);
+    return JS_UNDEFINED;
+}
+static JSValue f_close(JSContext *ctx, JSValueConst t, int argc, JSValueConst *a)
+{
+    (void)t; (void)argc; (void)a;
+    if (wk_of(ctx)) wks[wk_of(ctx)].ending = 1;
+    return JS_UNDEFINED;
+}
+static const JSCFunctionListEntry worker_funcs[] = {
+    JS_CFUNC_DEF("log", 1, f_log), JS_CFUNC_DEF("now", 0, f_now), JS_CFUNC_DEF("timer", 1, f_timer),
+    JS_CFUNC_DEF("request", 5, f_request), JS_CFUNC_DEF("encode", 1, f_encode), JS_CFUNC_DEF("decode", 1, f_decode),
+    JS_CFUNC_DEF("random", 1, f_random), JS_CFUNC_DEF("url", 0, f_url), JS_CFUNC_DEF("name", 0, f_name),
+    JS_CFUNC_DEF("post", 2, f_post), JS_CFUNC_DEF("close", 0, f_close),
+    JS_CFUNC_DEF("wsOpen", 3, f_ws_open), JS_CFUNC_DEF("wsSend", 3, f_ws_send), JS_CFUNC_DEF("wsClose", 3, f_ws_close),
+    JS_CFUNC_DEF("wsBuffered", 1, f_ws_buffered),
+};
+static JSValue f_worker_new(JSContext *ctx, JSValueConst t, int argc, JSValueConst *a);
+static JSValue f_worker_post(JSContext *ctx, JSValueConst t, int argc, JSValueConst *a)
+{
+    int k = 0;
+    size_t len;
+    const char *type, *txt;
+    (void)t; (void)argc;
+    JS_ToInt32(ctx, &k, a[0]);
+    if (k < 1 || k > WK_MAX || !wks[k].used || wks[k].ending) return JS_UNDEFINED;
+    type = JS_ToCString(ctx, a[1]);
+    txt = JS_ToCStringLen(ctx, &len, a[2]);
+    if (type && txt) msg_push(&wks[k].in, &wks[k].in_last, &wks[k].in_bytes, type[0], txt, (int)len);
+    if (type) JS_FreeCString(ctx, type);
+    if (txt) JS_FreeCString(ctx, txt);
+    return JS_UNDEFINED;
+}
+static JSValue f_worker_end(JSContext *ctx, JSValueConst t, int argc, JSValueConst *a)
+{
+    int k = 0;
+    (void)t; (void)argc;
+    JS_ToInt32(ctx, &k, a[0]);
+    if (k >= 1 && k <= WK_MAX && wks[k].used) wks[k].ending = 1;
+    return JS_UNDEFINED;
 }
 
 static const JSCFunctionListEntry dom_funcs[] = {
@@ -806,10 +1247,13 @@ static const JSCFunctionListEntry dom_funcs[] = {
     JS_CFUNC_DEF("timer", 1, f_timer), JS_CFUNC_DEF("viewport", 0, f_viewport),
     JS_CFUNC_DEF("request", 5, f_request), JS_CFUNC_DEF("encode", 1, f_encode), JS_CFUNC_DEF("decode", 1, f_decode),
     JS_CFUNC_DEF("random", 1, f_random),
-    JS_CFUNC_DEF("canvasSize", 3, f_canvas_size), JS_CFUNC_DEF("canvasFill", 4, f_canvas_fill), JS_CFUNC_DEF("canvasClear", 5, f_canvas_clear),
-    JS_CFUNC_DEF("canvasText", 6, f_canvas_text), JS_CFUNC_DEF("textWidth", 2, f_text_width), JS_CFUNC_DEF("fontHeights", 0, f_font_heights),
-    JS_CFUNC_DEF("canvasGet", 5, f_canvas_get), JS_CFUNC_DEF("canvasPut", 6, f_canvas_put), JS_CFUNC_DEF("canvasDraw", 11, f_canvas_draw),
+    JS_CFUNC_DEF("canvasSize", 3, f_canvas_size), JS_CFUNC_DEF("canvasFill", 6, f_canvas_fill), JS_CFUNC_DEF("canvasClip", 3, f_canvas_clip), JS_CFUNC_DEF("canvasClear", 5, f_canvas_clear),
+    JS_CFUNC_DEF("canvasText", 8, f_canvas_text), JS_CFUNC_DEF("textWidth", 2, f_text_width), JS_CFUNC_DEF("fontHeights", 0, f_font_heights),
+    JS_CFUNC_DEF("canvasGet", 5, f_canvas_get), JS_CFUNC_DEF("canvasPut", 6, f_canvas_put), JS_CFUNC_DEF("canvasDraw", 14, f_canvas_draw),
     JS_CFUNC_DEF("imageSize", 1, f_image_size),
+    JS_CFUNC_DEF("wsOpen", 3, f_ws_open), JS_CFUNC_DEF("wsSend", 3, f_ws_send), JS_CFUNC_DEF("wsClose", 3, f_ws_close),
+    JS_CFUNC_DEF("wsBuffered", 1, f_ws_buffered),
+    JS_CFUNC_DEF("workerNew", 4, f_worker_new), JS_CFUNC_DEF("workerPost", 3, f_worker_post), JS_CFUNC_DEF("workerEnd", 1, f_worker_end),
 };
 
 /* ---------- esecuzione ---------- */
@@ -824,8 +1268,14 @@ static void report(JSContext *ctx)
 {
     JSValue e = JS_GetException(ctx), st;
     const char *s = JS_ToCString(ctx, e);
+    int k = wk_of(ctx);
     js_console_write("Errore: ", 8);
-    if (s) { js_console_write(s, str_len(s)); JS_FreeCString(ctx, s); }
+    if (k) js_console_write("(worker) ", 9);
+    if (s) {
+        js_console_write(s, str_len(s));
+        if (k && wks[k].used) msg_push(&wks[k].out, &wks[k].out_last, &wks[k].out_bytes, 'e', s, str_len(s));   /* evento error del Worker */
+        JS_FreeCString(ctx, s);
+    }
     js_console_write("\n", 1);
     st = JS_GetPropertyStr(ctx, e, "stack");
     if (!JS_IsUndefined(st)) {
@@ -916,32 +1366,33 @@ static void rejected(JSContext *ctx, JSValueConst promise, JSValueConst reason, 
 
 #define MOD_MAX 400
 #define WAIT_MAX 64
-typedef struct { char *url; u8 state; } Mod;         /* 0 da scaricare, 1 in arrivo, 2 pronto, 3 non riuscito */
-typedef struct { u8 type; JSValue value; char *base, *spec; } Waiter;   /* 0 modulo nella pagina, 1 con src, 2 import() */
+typedef struct { char *url; u8 state; u8 wk; } Mod;         /* 0 da scaricare, 1 in arrivo, 2 pronto, 3 non riuscito; wk: 0 pagina, k worker */
+typedef struct { u8 type, wk; JSValue value; char *base, *spec; } Waiter;   /* 0 modulo gia' compilato, 1 con src, 2 import() */
 static Mod mods[MOD_MAX];
 static int mod_count, inline_count;
 static Waiter waiters[WAIT_MAX];
 static int waiter_count;
 
-static int mod_find(const char *url)
+static int mod_find(const char *url, int wk)
 {
     int i;
-    for (i = 0; i < mod_count; i++) if (str_eq(mods[i].url, url)) return i;
+    for (i = 0; i < mod_count; i++) if (mods[i].wk == wk && str_eq(mods[i].url, url)) return i;
     return -1;
 }
-static void mod_want(const char *url)
+static void mod_want(const char *url, int wk)
 {
     int n = str_len(url);
-    if (mod_find(url) >= 0 || mod_count >= MOD_MAX) return;
+    if (mod_find(url, wk) >= 0 || mod_count >= MOD_MAX) return;
     mods[mod_count].url = kmalloc((u64)n + 1);
     if (!mods[mod_count].url) return;
     memcpy(mods[mod_count].url, url, n + 1);
+    mods[mod_count].wk = (u8)wk;
     mods[mod_count++].state = 0;
 }
-static int mod_pending(void)
+static int mod_pending(int wk)
 {
     int i;
-    for (i = 0; i < mod_count; i++) if (mods[i].state < 2) return 1;
+    for (i = 0; i < mod_count; i++) if (mods[i].wk == wk && mods[i].state < 2) return 1;
     return 0;
 }
 static char *dup_text(const char *s)
@@ -951,18 +1402,24 @@ static char *dup_text(const char *s)
     if (c) memcpy(c, s, n + 1);
     return c;
 }
+static JSValue *tig_of(JSContext *ctx)
+{
+    int k = wk_of(ctx);
+    if (k) return wks[k].tig_set ? &wks[k].tig : 0;
+    return tig_set ? &tig : 0;
+}
 
 /* specificatore -> indirizzo, con la mappa degli import della pagina (in dom.js) */
 static char *mod_normalize(JSContext *ctx, const char *base, const char *name, void *opaque)
 {
-    JSValue f, args[2], r;
+    JSValue f, args[2], r, *tg = tig_of(ctx);
     char *out = 0;
     (void)opaque;
-    if (!tig_set) { JS_ThrowTypeError(ctx, "modules are not available"); return 0; }
-    f = JS_GetPropertyStr(ctx, tig, "resolve");
+    if (!tg) { JS_ThrowTypeError(ctx, "modules are not available"); return 0; }
+    f = JS_GetPropertyStr(ctx, *tg, "resolve");
     args[0] = JS_NewString(ctx, name);
     args[1] = JS_NewString(ctx, base);
-    r = JS_Call(ctx, f, tig, 2, args);
+    r = JS_Call(ctx, f, *tg, 2, args);
     if (!JS_IsException(r)) {
         const char *u = JS_IsString(r) ? JS_ToCString(ctx, r) : 0;
         if (u) { out = js_strdup(ctx, u); JS_FreeCString(ctx, u); }
@@ -997,47 +1454,59 @@ static JSValue mod_compile(JSContext *ctx, const char *code, int len, const char
     for (i = 0; JS_TiglioModuleRequest(ctx, m, i, spec, sizeof(spec)); i++) {
         char *u = mod_normalize(ctx, name, spec, 0);
         if (!u) { report(ctx); continue; }
-        mod_want(u);
+        mod_want(u, wk_of(ctx));
         js_free(ctx, u);
     }
     return f;
 }
 
+/* esegue, in ordine, chi aspettava moduli ormai tutti arrivati (per ogni contesto) */
 static void run_waiters(void *p)
 {
-    JSContext *ctx = page_ctx;
+    int i, again = 1;
     (void)p;
-    while (waiter_count && !mod_pending()) {
-        Waiter w = waiters[0];
-        JSValue r, ex = JS_UNDEFINED;
-        int i;
-        for (i = 1; i < waiter_count; i++) waiters[i - 1] = waiters[i];
-        waiter_count--;
-        if (w.type == 0) {                                          /* modulo scritto nella pagina */
-            if (JS_ResolveModule(ctx, w.value) < 0) { report(ctx); continue; }   /* QuickJS ha gia' liberato i moduli non risolti */
-            r = JS_EvalFunction(ctx, w.value);
-            if (JS_IsException(r)) report(ctx);
-            JS_FreeValue(ctx, r);
-        } else if (w.type == 1) {                                   /* <script type=module src=...> */
-            r = JS_LoadModule(ctx, w.base, w.spec, JS_UNDEFINED);
-            if (JS_IsException(r)) report(ctx);
-            JS_FreeValue(ctx, r);
-        } else {                                                    /* import() */
-            r = JS_LoadModule(ctx, w.base, w.spec, JS_UNDEFINED);
-            if (JS_IsException(r)) ex = JS_GetException(ctx);
-            JS_FinishDynamicImport(ctx, w.value, r, ex);
+    while (again) {
+        again = 0;
+        for (i = 0; i < waiter_count; i++) {
+            Waiter w = waiters[i];
+            JSContext *ctx = ctx_of(w.wk);
+            JSValue r, ex = JS_UNDEFINED;
+            int j;
+            if (ctx && mod_pending(w.wk)) continue;
+            for (j = i + 1; j < waiter_count; j++) waiters[j - 1] = waiters[j];
+            waiter_count--;
+            again = 1;
+            if (!ctx) { kfree(w.base); kfree(w.spec); break; }       /* il suo worker non c'e' piu' */
+            if (w.type == 0) {                                      /* modulo scritto nella pagina o dato al worker */
+                if (JS_ResolveModule(ctx, w.value) < 0) report(ctx);   /* QuickJS ha gia' liberato i moduli non risolti */
+                else {
+                    r = JS_EvalFunction(ctx, w.value);
+                    if (JS_IsException(r)) report(ctx);
+                    JS_FreeValue(ctx, r);
+                }
+            } else if (w.type == 1) {                               /* <script type=module src=...> o worker modulo */
+                r = JS_LoadModule(ctx, w.base, w.spec, JS_UNDEFINED);
+                if (JS_IsException(r)) report(ctx);
+                JS_FreeValue(ctx, r);
+            } else {                                                /* import() */
+                r = JS_LoadModule(ctx, w.base, w.spec, JS_UNDEFINED);
+                if (JS_IsException(r)) ex = JS_GetException(ctx);
+                JS_FinishDynamicImport(ctx, w.value, r, ex);
+            }
+            kfree(w.base);
+            kfree(w.spec);
+            break;
         }
-        kfree(w.base);
-        kfree(w.spec);
     }
 }
 
-static void add_waiter(int type, JSValue v, const char *base, const char *spec)
+static void add_waiter(int type, JSValue v, const char *base, const char *spec, int wk)
 {
     Waiter *w;
-    if (waiter_count >= WAIT_MAX) { JS_FreeValue(page_ctx, v); return; }
+    if (waiter_count >= WAIT_MAX) { JS_FreeValue(ctx_of(wk), v); return; }
     w = &waiters[waiter_count++];
     w->type = (u8)type;
+    w->wk = (u8)wk;
     w->value = v;
     w->base = base ? dup_text(base) : 0;
     w->spec = spec ? dup_text(spec) : 0;
@@ -1046,18 +1515,19 @@ static void add_waiter(int type, JSValue v, const char *base, const char *spec)
 static void mod_dynamic(JSContext *ctx, const char *base, const char *spec, JSValue token, JSValueConst attrs, void *opaque)
 {
     char *u = mod_normalize(ctx, base, spec, 0);
+    int k = wk_of(ctx);
     (void)attrs; (void)opaque;
     if (!u) { JS_FinishDynamicImport(ctx, token, JS_EXCEPTION, JS_GetException(ctx)); return; }
-    mod_want(u);
+    mod_want(u, k);
     js_free(ctx, u);
-    add_waiter(2, token, base, spec);
-    if (!mod_pending()) run_waiters(0);
+    add_waiter(2, token, base, spec, k);
+    if (!mod_pending(k)) run_waiters(0);
 }
 
 int js_modules_busy(void)
 {
     int i;
-    for (i = 0; i < waiter_count; i++) if (waiters[i].type < 2) return 1;
+    for (i = 0; i < waiter_count; i++) if (waiters[i].wk == 0 && waiters[i].type < 2) return 1;
     return 0;
 }
 
@@ -1070,27 +1540,29 @@ const char *js_module_wanted(void)
     return 0;
 }
 
-typedef struct { const char *code; int len; const char *name, *url; int ok; } CompileArg;
+typedef struct { const char *code; int len; const char *name, *url; int ok; JSContext *ctx; } CompileArg;
 static void do_compile(void *p)
 {
     CompileArg *a = p;
-    JSValue f = mod_compile(page_ctx, a->code, a->len, a->name, a->url);
+    JSValue f = mod_compile(a->ctx, a->code, a->len, a->name, a->url);
     a->ok = !JS_IsException(f);
-    JS_FreeValue(page_ctx, f);
+    JS_FreeValue(a->ctx, f);
 }
 
 void js_module_arrived(const char *url, const char *body, int n, int ok)
 {
-    int i = mod_find(url);
-    if (!page_rt || i < 0) return;
+    int i;
+    if (!page_rt) return;
+    for (i = 0; i < mod_count; i++) if (mods[i].state == 1 && str_eq(mods[i].url, url)) break;
+    if (i == mod_count) return;
     mods[i].state = 3;
-    if (ok && body) {
+    if (ok && body && ctx_of(mods[i].wk)) {
         char *copy = kmalloc((u64)n + 1);
         if (copy) {
             CompileArg a;
             memcpy(copy, body, n);
             copy[n] = 0;
-            a.code = copy; a.len = n; a.name = url; a.url = url; a.ok = 0;
+            a.code = copy; a.len = n; a.name = url; a.url = url; a.ok = 0; a.ctx = ctx_of(mods[i].wk);
             dom_use(page_doc);
             enter(page_rt, do_compile, &a);
             dom_done(page_doc);
@@ -1102,7 +1574,7 @@ void js_module_arrived(const char *url, const char *body, int n, int ok)
         js_console_write(url, str_len(url));
         js_console_write("\n", 1);
     }
-    if (!mod_pending() && waiter_count) {
+    if (waiter_count) {
         dom_use(page_doc);
         enter(page_rt, run_waiters, 0);
         dom_done(page_doc);
@@ -1125,10 +1597,129 @@ static void setup_page(void *p)
     JS_FreeValue(ctx, g);
 }
 
+static void worker_free(int k)
+{
+    Worker *w = &wks[k];
+    Msg *m;
+    int i;
+    if (!w->used) return;
+    ws_drop_owner(k);
+    for (i = 0; i < waiter_count; ) {                           /* moduli che aspettava */
+        if (waiters[i].wk != k) { i++; continue; }
+        JS_FreeValue(w->ctx, waiters[i].value);
+        kfree(waiters[i].base);
+        kfree(waiters[i].spec);
+        memmove(&waiters[i], &waiters[i + 1], sizeof(Waiter) * (waiter_count - i - 1));
+        waiter_count--;
+    }
+    for (i = 0; i < mod_count; i++) if (mods[i].wk == k && mods[i].state < 2) mods[i].state = 3;
+    for (i = 0; i < mod_count; i++) if (mods[i].wk == k) mods[i].wk = 255;      /* non lo cerca piu' nessuno */
+    while ((m = msg_pop(&w->in, &w->in_last, &w->in_bytes))) kfree(m);
+    while ((m = msg_pop(&w->out, &w->out_last, &w->out_bytes))) kfree(m);
+    kfree(w->start);
+    if (w->tig_set) JS_FreeValue(w->ctx, w->tig);
+    JS_FreeContext(w->ctx);
+    memset(w, 0, sizeof(*w));
+}
+
+/* new Worker: un contesto con dom.js in modo worker e le sue funzioni native */
+static JSValue f_worker_new(JSContext *ctx, JSValueConst t, int argc, JSValueConst *a)
+{
+    int k, module;
+    Worker *w;
+    JSContext *c;
+    JSValue g, d, r;
+    (void)t; (void)argc;
+    if (wk_of(ctx)) return JS_NewInt32(ctx, 0);                 /* worker dentro worker: no */
+    for (k = 1; k <= WK_MAX && wks[k].used; k++) ;
+    if (k > WK_MAX) { js_console_write("Worker: troppi worker aperti\n", 29); return JS_NewInt32(ctx, 0); }
+    c = JS_NewContext(page_rt);
+    if (!c) return JS_NewInt32(ctx, 0);
+    w = &wks[k];
+    memset(w, 0, sizeof(*w));
+    w->used = 1;
+    w->ctx = c;
+    w->next_timer = -1;
+    JS_SetContextOpaque(c, (void *)(u64)k);
+    arg_lat(ctx, a[0], w->url, sizeof(w->url));
+    arg_lat(ctx, a[3], w->name, sizeof(w->name));
+    module = JS_ToBool(ctx, a[2]) > 0;
+    g = JS_GetGlobalObject(c);
+    d = JS_NewObject(c);
+    JS_SetPropertyFunctionList(c, d, worker_funcs, (int)(sizeof(worker_funcs) / sizeof(worker_funcs[0])));
+    JS_SetPropertyStr(c, g, "__dom", d);
+    JS_SetPropertyStr(c, g, "__worker", JS_TRUE);
+    r = JS_Eval(c, dom_js, dom_js_len, "dom.js", JS_EVAL_TYPE_GLOBAL);
+    if (JS_IsException(r)) report(c);
+    JS_FreeValue(c, r);
+    w->tig = JS_GetPropertyStr(c, g, "__tiglio");
+    w->tig_set = 1;
+    JS_FreeValue(c, g);
+    if (JS_IsString(a[1])) {                                    /* il codice c'e' gia': parte al prossimo giro */
+        size_t len;
+        const char *code = JS_ToCStringLen(ctx, &len, a[1]);
+        if (code) {
+            w->start = kmalloc((u64)len + 1);
+            if (w->start) { memcpy(w->start, code, len); w->start[len] = 0; w->start_len = (int)len; }
+            JS_FreeCString(ctx, code);
+        }
+        w->start_module = module;
+    } else if (module) {                                        /* modulo da scaricare */
+        mod_want(w->url, k);
+        add_waiter(1, JS_UNDEFINED, w->url, w->url, k);
+    }
+    return JS_NewInt32(ctx, k);
+}
+
+/* chiama __tiglio.<name>(...) di un worker */
+typedef struct { JSContext *ctx; JSValue *tig; const char *name; int argc; JSValue *argv; } CtxCall;
+static void do_ctx_call(void *p)
+{
+    CtxCall *c = p;
+    JSValue f = JS_GetPropertyStr(c->ctx, *c->tig, c->name), r;
+    int i;
+    r = JS_Call(c->ctx, f, *c->tig, c->argc, c->argv);
+    if (JS_IsException(r)) report(c->ctx);
+    JS_FreeValue(c->ctx, r);
+    JS_FreeValue(c->ctx, f);
+    for (i = 0; i < c->argc; i++) JS_FreeValue(c->ctx, c->argv[i]);
+}
+static void worker_call(int k, const char *name, int argc, JSValue *argv)
+{
+    CtxCall c;
+    int i;
+    if (!wks[k].used || !wks[k].tig_set) { for (i = 0; i < argc; i++) JS_FreeValue(wks[k].ctx, argv[i]); return; }
+    c.ctx = wks[k].ctx; c.tig = &wks[k].tig; c.name = name; c.argc = argc; c.argv = argv;
+    enter(page_rt, do_ctx_call, &c);
+}
+typedef struct { int k; } StartArg;
+static void do_worker_start(void *p)
+{
+    StartArg *a = p;
+    Worker *w = &wks[a->k];
+    char *code = w->start;
+    w->start = 0;
+    if (w->start_module) {
+        JSValue f = mod_compile(w->ctx, code, w->start_len, w->url, w->url);
+        if (!JS_IsException(f)) add_waiter(0, f, 0, 0, a->k);
+        if (!mod_pending(a->k)) run_waiters(0);
+    } else {
+        JSValue r = JS_Eval(w->ctx, code, w->start_len, w->url, JS_EVAL_TYPE_GLOBAL);
+        if (JS_IsException(r)) report(w->ctx);
+        JS_FreeValue(w->ctx, r);
+    }
+    kfree(code);
+}
+
 void js_page_close(Doc *d)
 {
     int i;
+    WsEv *e;
     if (!page_rt || (d && d != page_doc)) return;
+    ws_drop_owner(-1);
+    while ((e = wsev_first)) { wsev_first = e->next; kfree(e); }
+    wsev_last = 0;
+    for (i = 1; i <= WK_MAX; i++) worker_free(i);
     for (i = 0; i < waiter_count; i++) { JS_FreeValue(page_ctx, waiters[i].value); kfree(waiters[i].base); kfree(waiters[i].spec); }
     waiter_count = 0;
     for (i = 0; i < mod_count; i++) kfree(mods[i].url);
@@ -1196,8 +1787,8 @@ static void do_run(void *p)
         if (JS_IsException(r)) report(ctx);
         JS_FreeValue(ctx, r);
     } else if (a->kind == 1 && !a->code) {
-        mod_want(a->name);
-        add_waiter(1, JS_UNDEFINED, a->name, a->name);
+        mod_want(a->name, 0);
+        add_waiter(1, JS_UNDEFINED, a->name, a->name, 0);
     } else if (a->kind == 1) {
         char name[URL_MAX + 16], num[12];
         JSValue f;
@@ -1209,7 +1800,7 @@ static void do_run(void *p)
         str_copy(name + str_len(name), "#module", 8);
         str_copy(name + str_len(name), num, 12);
         f = mod_compile(ctx, a->code, a->len, name, a->name);
-        if (!JS_IsException(f)) add_waiter(0, f, 0, 0);
+        if (!JS_IsException(f)) add_waiter(0, f, 0, 0, 0);
     } else if (tig_set) {
         JSValue f = JS_GetPropertyStr(ctx, tig, "importmap"), arg = JS_NewStringLen(ctx, a->code, a->len), r;
         r = JS_Call(ctx, f, tig, 1, &arg);
@@ -1218,7 +1809,7 @@ static void do_run(void *p)
         JS_FreeValue(ctx, arg);
         JS_FreeValue(ctx, f);
     }
-    if (a->kind == 1 && !mod_pending()) run_waiters(0);
+    if (a->kind == 1 && !mod_pending(0)) run_waiters(0);
 }
 
 void js_page_run(Doc *d, const char *code, int len, const char *name, int kind)
@@ -1250,6 +1841,15 @@ void js_page_response(int id, int status, const char *head, int hlen, const char
     argv[2] = lat_str(page_ctx, head ? head : "", head ? hlen : 0);
     argv[3] = JS_NewUint8ArrayCopy(page_ctx, (const u8 *)(body ? body : ""), body ? n : 0);
     argv[4] = lat_str(page_ctx, url ? url : "", -1);
+    if (id >> 24) {                                             /* era di un worker */
+        int k = (id >> 24) & 0x7f, i;
+        if (k > WK_MAX || !wks[k].used) { for (i = 0; i < 5; i++) JS_FreeValue(page_ctx, argv[i]); return; }
+        JS_FreeValue(page_ctx, argv[3]);                        /* i byte si rifanno nel contesto del worker */
+        argv[3] = JS_NewUint8ArrayCopy(wks[k].ctx, (const u8 *)(body ? body : ""), body ? n : 0);
+        argv[0] = JS_NewInt32(page_ctx, id & 0xffffff);
+        worker_call(k, "response", 5, argv);
+        return;
+    }
     tig_call("response", 5, argv);
 }
 
@@ -1300,10 +1900,80 @@ static int page_event(Doc *d, int node, const char *what)
 int js_page_click(Doc *d, int node) { return page_event(d, node, "__tiglio.click("); }
 int js_page_submit(Doc *d, int node) { return page_event(d, node, "__tiglio.submit("); }
 
+/* worker, messaggi e WebSocket: un giro per volta dal ciclo principale */
+static void poll_workers(void)
+{
+    int k;
+    WsEv *e;
+    for (k = 1; k <= WK_MAX; k++) {
+        Worker *w = &wks[k];
+        Msg *m;
+        int budget = 64;
+        if (!w->used) continue;
+        if (w->ending) { worker_free(k); continue; }
+        if (w->start) { StartArg a; a.k = k; dom_use(page_doc); enter(page_rt, do_worker_start, &a); dom_done(page_doc); }
+        while (budget-- && w->used && !w->ending && (m = msg_pop(&w->in, &w->in_last, &w->in_bytes))) {
+            JSValue argv[2];
+            char type[2];
+            type[0] = m->type; type[1] = 0;
+            argv[0] = JS_NewString(w->ctx, type);
+            argv[1] = JS_NewStringLen(w->ctx, m->data, m->len);
+            kfree(m);
+            worker_call(k, "message", 2, argv);
+        }
+        if (w->used && w->next_timer >= 0 && (long long)ticks * 10 >= w->next_timer) {
+            w->next_timer = -1;
+            worker_call(k, "tick", 0, 0);
+        }
+    }
+    for (k = 1; k <= WK_MAX; k++) {                             /* dai worker alla pagina */
+        Msg *m;
+        int budget = 64;
+        while (budget-- && wks[k].used && (m = msg_pop(&wks[k].out, &wks[k].out_last, &wks[k].out_bytes))) {
+            JSValue argv[3];
+            char type[2];
+            type[0] = m->type; type[1] = 0;
+            argv[0] = JS_NewInt32(page_ctx, k);
+            argv[1] = JS_NewString(page_ctx, type);
+            argv[2] = JS_NewStringLen(page_ctx, m->data, m->len);
+            kfree(m);
+            tig_call("worker", 3, argv);
+        }
+    }
+    while ((e = wsev_first)) {                                  /* eventi dei WebSocket */
+        int k = (e->id >> 24) & 0x7f;
+        JSContext *c = ctx_of(k);
+        wsev_first = e->next;
+        if (!wsev_first) wsev_last = 0;
+        if (c) {
+            JSValue argv[5];
+            argv[0] = JS_NewInt32(c, e->id & 0xffffff);
+            argv[1] = JS_NewString(c, e->type == 0 ? "open" : e->type == 1 ? "message" : "close");
+            if (e->type == 1) {
+                argv[2] = JS_NewUint8ArrayCopy(c, (const u8 *)e->data, e->n);
+                argv[3] = JS_NewBool(c, e->a);
+                argv[4] = JS_UNDEFINED;
+            } else if (e->type == 2) {
+                argv[2] = JS_NewInt32(c, e->a & 0xffff);
+                argv[3] = JS_NewStringLen(c, e->data, e->n);
+                argv[4] = JS_NewBool(c, (e->a >> 16) & 1);
+            } else {
+                argv[2] = JS_NewStringLen(c, e->data, e->n);
+                argv[3] = argv[4] = JS_UNDEFINED;
+            }
+            if (k) worker_call(k, "ws", 5, argv);
+            else tig_call("ws", 5, argv);
+        }
+        kfree(e);
+    }
+}
+
 /* Timer di setTimeout/setInterval e animazioni: si chiama dal ciclo principale. */
 void js_poll(void)
 {
-    if (page_rt && waiter_count && !mod_pending()) {
+    if (!page_rt) return;
+    poll_workers();
+    if (page_rt && waiter_count) {
         dom_use(page_doc);
         enter(page_rt, run_waiters, 0);
         dom_done(page_doc);

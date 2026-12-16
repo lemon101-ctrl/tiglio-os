@@ -37,6 +37,7 @@ imports have been downloaded), and `libm.h` no longer includes musl's internal h
 
 - Noto Sans (Regular, Bold), Copyright 2022 The Noto Project Authors, SIL Open Font License 1.1 ([OFL.txt](third_party/fonts/OFL.txt))
 - DejaVu Sans Mono, Bitstream Vera license; DejaVu changes are public domain ([LICENSE-DejaVu.txt](third_party/fonts/LICENSE-DejaVu.txt))
+- GNU Unifont 16.0.04 (`unifont-16.0.04.hex.gz`, from unifoundry.com), Copyright Roman Czyborra, Paul Hardy and the GNU Unifont contributors, used under the SIL Open Font License 1.1 (Unifont is dual-licensed: GPLv2+ with the GNU Font Embedding Exception, or SIL OFL 1.1) ([LICENSE-Unifont.txt](third_party/fonts/LICENSE-Unifont.txt))
 
 `tools/art2c.py` turns them into the bitmaps built into the system. The icons and the
 pointer are drawn by that script and are part of Tiglio OS (MIT).

@@ -1,6 +1,7 @@
 """Prepara font sfumati, icone e puntatori di Tiglio OS (serve Pillow).
 Le icone sono disegnate qui, 4 volte piu' grandi e poi ridotte.
 SPDX-License-Identifier: MIT"""
+import gzip
 import pathlib
 import sys
 
@@ -12,6 +13,14 @@ FONTS = [("NotoSans-Regular.ttf", 13), ("NotoSans-Regular.ttf", 15), ("NotoSans-
 STORE_APPS = ["bounce", "catch", "counter", "dice", "dodge", "fireworks", "guess", "pong",
               "reaction", "sketch", "stopwatch", "trail"]
 SIZES = [56, 44, 24]
+# lettere e simboli oltre il Latin-1 disegnati dai font Noto/DejaVu a ogni misura;
+# tutto il resto (CJK, arabo, ebraico, devanagari, thai...) viene da GNU Unifont
+EXTRA = [(0x0100, 0x024F), (0x0259, 0x0259), (0x02BB, 0x02DD), (0x0300, 0x036F), (0x0370, 0x03FF), (0x0400, 0x04FF),
+         (0x1E00, 0x1EFF), (0x2010, 0x205E), (0x20A0, 0x20C0), (0x2100, 0x2122), (0x2126, 0x2126), (0x2153, 0x215E),
+         (0x2190, 0x2199), (0x2202, 0x2202), (0x2206, 0x2206), (0x220F, 0x2212), (0x2215, 0x2215), (0x2219, 0x221A),
+         (0x221E, 0x221E), (0x222B, 0x222B), (0x2248, 0x2248), (0x2260, 0x2265), (0x25A0, 0x25A1), (0x25AA, 0x25AB),
+         (0x25B2, 0x25B2), (0x25BA, 0x25BA), (0x25BC, 0x25BC), (0x25C4, 0x25C4), (0x25CA, 0x25CB), (0x25CF, 0x25CF),
+         (0x2713, 0x2713), (0xFB01, 0xFB02), (0xFFFD, 0xFFFD)]
 S = 224                     # tela di disegno delle icone
 W = (255, 255, 255, 255)
 
@@ -292,6 +301,21 @@ def array(kind, name, values, fmt="%d", per=24):
     return "static const %s %s[] = {\n%s};\n" % (kind, name, ",\n".join(rows))
 
 
+def unifont(path):
+    """GNU Unifont (.hex): punti di codice ordinati, inizio di ogni glifo, bit (8x16 o 16x16)."""
+    cps, offs, bits = [], [], bytearray()
+    for line in gzip.open(path, "rt", encoding="ascii"):
+        code, _, hexa = line.strip().partition(":")
+        cp = int(code, 16)
+        if 0xE000 <= cp <= 0xF8FF or cp < 0x20 or 0x7F <= cp < 0xA0:      # uso privato e controlli: niente
+            continue
+        cps.append(cp)
+        offs.append(len(bits))
+        bits += bytes.fromhex(hexa)
+    offs.append(len(bits))
+    return cps, offs, bits
+
+
 def main(font_dir, out_path):
     global FONT_DIR
     FONT_DIR = pathlib.Path(font_dir)
@@ -310,10 +334,34 @@ def main(font_dir, out_path):
                 im = Image.new("L", (w, h), 0)
                 ImageDraw.Draw(im).text((-left, -top), ch, 255, font=font)
                 pixels += im.tobytes()
+        # glifi in piu': solo quelli che il font ha davvero (non il quadratino di "manca")
+        missing = bytes(font.getmask("\uE000")), font.getbbox("\uE000")
+        xcps, xtable = [], []
+        for a, b in EXTRA:
+            for cp in range(a, b + 1):
+                ch = chr(cp)
+                if (bytes(font.getmask(ch)), font.getbbox(ch)) == missing:
+                    continue
+                left, top, right, bottom = font.getbbox(ch)
+                w, h = max(0, right - left), max(0, bottom - top)
+                xcps.append(cp)
+                xtable.append("{%d,%d,%d,%d,%d,%d}" % (len(pixels), w, h, left, top, round(font.getlength(ch))))
+                if w and h:
+                    im = Image.new("L", (w, h), 0)
+                    ImageDraw.Draw(im).text((-left, -top), ch, 255, font=font)
+                    pixels += im.tobytes()
         out.append(array("u8", "pix%d" % n, list(pixels), per=32))
         out.append("static const Glyph gl%d[224] = {%s};\n" % (n, ",\n".join(table)))
-        fonts.append("{gl%d, pix%d, %d}" % (n, n, ascent + descent))
+        out.append(array("u16", "xcp%d" % n, xcps))
+        out.append("static const Glyph xgl%d[%d] = {%s};\n" % (n, len(xtable), ",\n".join(xtable)))
+        fonts.append("{gl%d, pix%d, %d, xcp%d, xgl%d, %d, %d}" % (n, n, ascent + descent, n, n, len(xcps), ascent))
     out.append("const Font fonts[] = {%s};\n" % ", ".join(fonts))
+    cps, offs, bits = unifont(FONT_DIR / "unifont-16.0.04.hex.gz")
+    out.append(array("u16", "uni_cp", cps, per=32))
+    out.append(array("u32", "uni_off", offs, per=24))
+    out.append(array("u8", "uni_bits", list(bits), per=48))
+    out.append("const u16 *const unifont_cp = uni_cp;\nconst u32 *const unifont_off = uni_off;\n"
+               "const u8 *const unifont_bits = uni_bits;\nconst int unifont_count = %d;\n" % len(cps))
 
     images = []
     for draw, top, bottom in ICONS:
@@ -335,7 +383,7 @@ def main(font_dir, out_path):
         out.append(array("u8", "cur%d" % i, list(data), per=32))
     out.append("const u8 *const cursor_art[4] = {cur0, cur1, cur2, cur3};\n")
     pathlib.Path(out_path).write_text("".join(out), encoding="ascii", newline="\n")
-    print("Grafica: %d font, %d icone" % (len(FONTS), len(images)))
+    print("Grafica: %d font, %d icone, %d glifi Unifont" % (len(FONTS), len(images), len(cps)))
 
 
 if __name__ == "__main__":

@@ -266,6 +266,13 @@ void web_cookie_put(const char *url, const char *line)
     cookie_set_for(line, h, p, 1);
 }
 
+/* cookie per la stretta di mano di un WebSocket: solo dello stesso sito della pagina */
+void web_ws_cookies(const char *h, const char *p, int sec, char *out, int max)
+{
+    out[0] = 0;
+    if (same_site(h)) cookie_header_for(out, max, h, p, sec, 0);
+}
+
 int web_cookie_count(void)
 {
     int i, n = 0;
@@ -1070,17 +1077,21 @@ static int form_pair(char *to, int n, int max, const char *name, const char *val
     for (k = 0; k < 2; k++) {
         const unsigned char *s = (const unsigned char *)parts[k];
         if (k && n < max - 1) to[n++] = '=';
-        for (; *s && n < max - 7; s++) {
+        while (*s && n < max - 13) {
             unsigned c = *s;
             if ((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '-' || c == '_' || c == '.' || c == '*')
                 to[n++] = (char)c;
             else if (c == ' ') to[n++] = '+';
             else if (c == '\n') { to[n++] = '%'; to[n++] = '0'; to[n++] = 'D'; to[n++] = '%'; to[n++] = '0'; to[n++] = 'A'; }
-            else if (c >= 0x80) {
-                unsigned a = 0xC0 | (c >> 6), b = 0x80 | (c & 63);
-                to[n++] = '%'; to[n++] = hex[a >> 4]; to[n++] = hex[a & 15];
-                to[n++] = '%'; to[n++] = hex[b >> 4]; to[n++] = hex[b & 15];
+            else if (c >= 0x80) {                           /* il carattere in UTF-8, byte per byte */
+                const char *q = (const char *)s;
+                char u[4];
+                int k, m = utf8_put(utf8_get(&q), u);
+                for (k = 0; k < m; k++) { to[n++] = '%'; to[n++] = hex[(u8)u[k] >> 4]; to[n++] = hex[(u8)u[k] & 15]; }
+                s = (const unsigned char *)q;
+                continue;
             } else { to[n++] = '%'; to[n++] = hex[c >> 4]; to[n++] = hex[c & 15]; }
+            s++;
         }
     }
     to[n] = 0;
@@ -1182,6 +1193,24 @@ int web_tab_key(void)
     return 0;
 }
 
+/* un tasto (Latin-1) scritto in fondo a un testo UTF-8 */
+static void type_char(char *buf, int max, char c)
+{
+    int n = str_len(buf);
+    char u[4];
+    int k = utf8_put((u8)c, u);
+    if (n + k < max) { memcpy(buf + n, u, k); buf[n + k] = 0; }
+}
+/* Backspace: via l'ultimo carattere intero */
+static void back_char(char *buf)
+{
+    int n = str_len(buf);
+    if (!n) return;
+    n--;
+    while (n > 0 && ((u8)buf[n] & 0xC0) == 0x80) n--;
+    buf[n] = 0;
+}
+
 void web_key(int type, char c);
 static void field_key(int type, char c)
 {
@@ -1200,8 +1229,8 @@ static void field_key(int type, char c)
     }
     if (type != EV_KEY) return;
     if (c == '\n' && f->kind != FK_AREA) { focus = -1; submit(f->form, -1); return; }
-    if (c == '\b') { if (n) f->value[n - 1] = 0; return; }
-    if (n < (int)sizeof(f->value) - 1 && ((u8)c >= ' ' || c == '\n')) { f->value[n] = c; f->value[n + 1] = 0; }
+    if (c == '\b') { back_char(f->value); return; }
+    if (n < (int)sizeof(f->value) - 1 && ((u8)c >= ' ' || c == '\n')) type_char(f->value, sizeof(f->value), c);
 }
 static const char *const site[4][2] = {
     {"Wikipedia", "https://en.wikipedia.org/wiki/Main_Page"}, {"DuckDuckGo", "https://html.duckduckgo.com/html/"},
@@ -1230,7 +1259,14 @@ void web_open(const char *text)
         if (!tab->previous[0]) { tab->status = T("Non c'e' una pagina precedente", "There is no previous page"); return; }
         str_copy(url, tab->previous, URL_MAX);
     } else if (starts(text, "http://") || starts(text, "https://") || (dot && !space)) {
-        str_copy(url, text, URL_MAX);
+        static const char hex[] = "0123456789ABCDEF";
+        int n = 0;
+        for (i = 0; text[i] && n < URL_MAX - 4; i++) {      /* lettere non ASCII nell'indirizzo: in %XX */
+            u8 c = (u8)text[i];
+            if (c > ' ' && c < 0x7f) url[n++] = (char)c;
+            else { url[n++] = '%'; url[n++] = hex[c >> 4]; url[n++] = hex[c & 15]; }
+        }
+        url[n] = 0;
     } else {                                            /* ricerca */
         static const char hex[] = "0123456789ABCDEF";
         int n;
@@ -1281,10 +1317,11 @@ void web_key(int type, char c)
         bar_len = 0;
         bar[0] = 0;
     } else if (c == '\b') {
-        if (bar_len) bar[--bar_len] = 0;
+        back_char(bar);
+        bar_len = str_len(bar);
     } else if (bar_len < URL_MAX - 1) {
-        bar[bar_len++] = c;
-        bar[bar_len] = 0;
+        type_char(bar, URL_MAX, c);
+        bar_len = str_len(bar);
     }
 }
 
@@ -1410,10 +1447,14 @@ static void draw_field(Field *f, int fi, int x, int y, int w, int h, int left)
         char shown[256];
         int i, n = 0, tx = x + left + 4, maxw = w - left - 10, lh = ui_height(F_BODY), ty = y + (h - lh) / 2, tw;
         const char *s;
-        for (i = 0; f->value[i] && n < 255; i++) shown[n++] = f->kind == FK_PASSWORD ? '*' : f->value[i] == '\n' ? ' ' : f->value[i];
+        for (i = 0; f->value[i] && n < 255; i++) {
+            if (f->kind == FK_PASSWORD) { if (((u8)f->value[i] & 0xC0) != 0x80) shown[n++] = '*'; }
+            else shown[n++] = f->value[i] == '\n' ? ' ' : f->value[i];
+        }
+        while (n && ((u8)shown[n - 1] & 0xC0) == 0x80 && n == 255) n--;
         shown[n] = 0;
         s = shown;
-        while (*s && ui_width(s, F_BODY) > maxw) s++;          /* si vede la fine di cio' che si scrive */
+        while (*s && ui_width(s, F_BODY) > maxw) { s++; while (((u8)*s & 0xC0) == 0x80) s++; }   /* si vede la fine di cio' che si scrive */
         gfx_rect(x + left + 1, y + 2, w - left * 2 - 2 > 0 ? w - left * 2 - 2 : 1, h - 4 > 0 ? h - 4 : 1, 0xffffff);
         ui_text(tx, ty, s, 0x1b1f24, F_BODY);
         tw = ui_width(s, F_BODY);

@@ -37,8 +37,16 @@ void kernel_main(BootInfo *bi);
 
 /* --- grafica (gfx.c) --- */
 typedef struct { u32 offset; u8 w, h; signed char x, y; u8 advance; } Glyph;
-typedef struct { const Glyph *glyphs; const u8 *pixels; int line; } Font;
+typedef struct { const Glyph *glyphs; const u8 *pixels; int line; const u16 *xcp; const Glyph *xglyphs; int xcount, ascent; } Font;
 extern const Font fonts[];                  /* generati da tools/art2c.py */
+extern const u16 *const unifont_cp;         /* GNU Unifont: tutti gli altri alfabeti */
+extern const u32 *const unifont_off;
+extern const u8 *const unifont_bits;
+extern const int unifont_count;
+u32  utf8_get(const char **s);              /* un carattere; un byte non UTF-8 vale come Latin-1 */
+int  utf8_put(u32 c, char *out);
+int  ui_cp_width(u32 c, int font);
+int  ui_width_n(const char *s, int n, int font);
 extern const u32 *const icon_art[3];
 extern const u8 *const glyph_art, *const cursor_art[4];
 enum { F_SMALL, F_BODY, F_BOLD, F_TITLE, F_HERO, F_MONO, F_ITALIC, F_SERIF, F_SERIF_BIG };
@@ -254,10 +262,22 @@ u8  *tls_buffer(int which, int *len);
 void tls_done(int which, int n);
 void tls_flush(void);
 int  tls_error(void);
+void *tlsx_new(const char *host);  /* connessioni cifrate in piu' (WebSocket) */
+void tlsx_free(void *t);
+int  tlsx_state(void *t);
+u8  *tlsx_buffer(void *t, int which, int *len);
+void tlsx_done(void *t, int which, int n);
+void tlsx_flush(void *t);
+int  tlsx_error(void *t);
+void sha1_raw(const void *data, int len, u8 out[20]);
+void tls_random(u8 *out, int n);
+int  net_resolve(const char *name, u32 *ip);   /* 1 trovato, -1 no, 0 in attesa (con cache) */
 
 /* --- browser --- */
 void web_receive(u32 from, const u8 *segment, int len);
 void web_poll(void);
+int  ws_receive(u32 from, const u8 *segment, int len);   /* 1 se era di un WebSocket */
+void ws_poll(void);
 void web_open(const char *text);
 void web_key(int type, char c);
 int  web_tab_key(void);

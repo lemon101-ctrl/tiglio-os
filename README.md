@@ -37,10 +37,15 @@ and sends forms and keeps cookies in memory until the computer is switched off.
 
 Page scripts run with a DOM (`document`, elements, events, timers, `localStorage`
 in memory), `fetch` and `XMLHttpRequest`, modules (`type="module"`, `import()` and import
-maps), a 2D canvas, `TextEncoder`, `Blob`, `FormData`, `URL` and `crypto.getRandomValues`:
-simple sites and libraries like jQuery and Preact work. Requests go one at a time, and a
-script only gets cookies from its own site. Not yet there: WebSocket, workers, canvas
-gradients and clipping, SVG and WebP. The font only covers Western European letters.
+maps), `WebSocket` (also over TLS), `Worker`, `MessageChannel` and `BroadcastChannel`, a 2D
+canvas with gradients, patterns, clipping, blend modes, transformed images and PNG export,
+`TextEncoder`, `Blob`, `FormData`, `URL` and `crypto.getRandomValues`: simple sites and
+libraries like jQuery and Preact work. Requests go one at a time, and a script only gets
+cookies from its own site. Text is UTF-8 and shows every alphabet: Latin, Greek and Cyrillic
+come from Noto, everything else (Chinese, Japanese, Korean, Arabic, Hebrew, Hindi, Thai and
+more) from GNU Unifont; Arabic letters are joined, right-to-left lines are reversed, and
+Chinese and Japanese lines wrap between characters. Not yet there: SVG, WebP, shared
+workers and emoji (characters past U+FFFF show as a box).
 Big web apps (YouTube, Gmail, Google search) still do not work, and sites behind a browser
 check such as Cloudflare's will not open. In the terminal, `js CODE` runs JavaScript,
 `jsp CODE` runs it inside the open page and `jslog` shows the pages' console. It speaks TLS 1.2, so a site that requires TLS 1.3 will

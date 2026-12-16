@@ -12,6 +12,7 @@ typedef struct {
     char url[URL_MAX];
     u32 *pixels;
     int w, h, tried;
+    u8 *clip;                   /* canvas: ritaglio, 0..255 per pixel (0 = nessuno) */
 } Image;
 
 enum { I_NONE, I_RECT, I_TEXT, I_IMAGE, I_GROUP };
@@ -102,6 +103,18 @@ int  js_modules_busy(void);                         /* un modulo aspetta i file 
 const char *js_module_wanted(void);                 /* il prossimo modulo da scaricare, 0 nessuno */
 void js_module_arrived(const char *url, const char *body, int n, int ok);
 void js_page_response(int id, int status, const char *head, int hlen, const char *body, int n, const char *url);
+const char *web_page_url(void);
+void web_ws_cookies(const char *host, const char *path, int secure, char *out, int max);
+
+/* WebSocket (ws.c); negli 8 bit alti dell'id il worker che l'ha aperto (0 la pagina) */
+int  ws_open(int id, const char *url, const char *protocols);
+int  ws_send(int id, const u8 *data, int n, int text);
+void ws_close(int id, int code, const char *reason);
+int  ws_buffered(int id);
+void ws_drop_owner(int owner);          /* -1: tutti */
+void js_ws_open(int id, const char *protocol);
+void js_ws_message(int id, const u8 *data, int n, int text);
+void js_ws_close(int id, int code, const char *reason, int clean);
 int  web_request(int id, const char *method, const char *url, const char *headers, const u8 *body, int len);
 void js_page_ready(Doc *d);
 int  js_page_click(Doc *d, int node);

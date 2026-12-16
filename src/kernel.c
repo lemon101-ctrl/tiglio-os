@@ -1265,6 +1265,7 @@ void kernel_main(BootInfo *bi)
             }
             net_poll();
             web_poll();
+            ws_poll();
             store_poll();
             if (data_dirty) { data_dirty = 0; save(); }
         }

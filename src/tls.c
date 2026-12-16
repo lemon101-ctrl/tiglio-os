@@ -23,7 +23,7 @@ static int cmos(int reg)
 }
 
 /* Data e ora dell'orologio del PC: servono a controllare i certificati. */
-static void set_time(void)
+static void set_time_for(br_x509_minimal_context *xc)
 {
     int r[6], i, b, wait = 100000;
     long long y, m, era, yoe, doy, days;
@@ -42,7 +42,22 @@ static void set_time(void)
     yoe = y - era * 400;
     doy = (153 * (m > 2 ? m - 3 : m + 9) + 2) / 5 + r[3] - 1;
     days = era * 146097 + yoe * 365 + yoe / 4 - yoe / 100 + doy + 60;    /* dal 1/1/0000 */
-    br_x509_minimal_set_time(&x509, (uint32_t)days, (uint32_t)(r[2] * 3600 + r[1] * 60 + r[0]));
+    br_x509_minimal_set_time(xc, (uint32_t)days, (uint32_t)(r[2] * 3600 + r[1] * 60 + r[0]));
+}
+static void set_time(void) { set_time_for(&x509); }
+
+/* semi casuali per una connessione: 0 se il processore non ha un generatore */
+static int get_seed(unsigned __int64 seed[5])
+{
+    int info[4], i, tries;
+    __cpuid(info, 1);
+    if (!(info[2] & (1 << 30))) return 0;
+    for (i = 0; i < 4; i++) {
+        for (tries = 0; tries < 20 && !_rdrand64_step(&seed[i]); tries++) ;
+        if (tries == 20) return 0;
+    }
+    seed[4] = __rdtsc();
+    return 1;
 }
 
 /* 0 se il processore non ha un generatore casuale: meglio niente HTTPS. */
@@ -134,4 +149,68 @@ void tls_random(u8 *out, int n)
         }
         out[i] = (u8)(mix >> ((i & 7) * 8));
     }
+}
+
+/* ---------- altre connessioni cifrate (WebSocket): ognuna ha il suo motore ---------- */
+typedef struct {
+    br_ssl_client_context client;
+    br_x509_minimal_context x509;
+    unsigned char buffer[BR_SSL_BUFSIZE_BIDI];
+} TlsBox;
+
+void *tlsx_new(const char *host)
+{
+    unsigned __int64 seed[5];
+    TlsBox *b;
+    if (!get_seed(seed)) return 0;
+    b = kmalloc(sizeof(TlsBox));
+    if (!b) return 0;
+    memset(b, 0, sizeof(TlsBox));
+    br_ssl_client_init_full(&b->client, &b->x509, trust_anchors, trust_anchor_count);
+    set_time_for(&b->x509);
+    br_ssl_engine_set_buffer(&b->client.eng, b->buffer, sizeof(b->buffer), 1);
+    br_ssl_engine_inject_entropy(&b->client.eng, seed, sizeof(seed));
+    if (!br_ssl_client_reset(&b->client, host, 0)) { kfree(b); return 0; }
+    return b;
+}
+void tlsx_free(void *t) { kfree(t); }
+int tlsx_state(void *t)
+{
+    unsigned s = br_ssl_engine_current_state(&((TlsBox *)t)->client.eng);
+    int r = 0;
+    if (s & BR_SSL_CLOSED) r |= TLS_CLOSED;
+    if (s & BR_SSL_SENDREC) r |= TLS_TO_NET;
+    if (s & BR_SSL_RECVREC) r |= TLS_FROM_NET;
+    if (s & BR_SSL_SENDAPP) r |= TLS_TO_APP;
+    if (s & BR_SSL_RECVAPP) r |= TLS_FROM_APP;
+    return r;
+}
+u8 *tlsx_buffer(void *t, int which, int *len)
+{
+    br_ssl_engine_context *e = &((TlsBox *)t)->client.eng;
+    size_t n = 0;
+    unsigned char *p = which == TLS_TO_NET ? br_ssl_engine_sendrec_buf(e, &n)
+                     : which == TLS_FROM_NET ? br_ssl_engine_recvrec_buf(e, &n)
+                     : which == TLS_TO_APP ? br_ssl_engine_sendapp_buf(e, &n)
+                     : br_ssl_engine_recvapp_buf(e, &n);
+    *len = (int)n;
+    return p;
+}
+void tlsx_done(void *t, int which, int n)
+{
+    br_ssl_engine_context *e = &((TlsBox *)t)->client.eng;
+    if (which == TLS_TO_NET) br_ssl_engine_sendrec_ack(e, n);
+    else if (which == TLS_FROM_NET) br_ssl_engine_recvrec_ack(e, n);
+    else if (which == TLS_TO_APP) br_ssl_engine_sendapp_ack(e, n);
+    else br_ssl_engine_recvapp_ack(e, n);
+}
+void tlsx_flush(void *t) { br_ssl_engine_flush(&((TlsBox *)t)->client.eng, 0); }
+int tlsx_error(void *t) { return br_ssl_engine_last_error(&((TlsBox *)t)->client.eng); }
+
+void sha1_raw(const void *data, int len, u8 out[20])
+{
+    br_sha1_context c;
+    br_sha1_init(&c);
+    br_sha1_update(&c, data, (size_t)len);
+    br_sha1_out(&c, out);
 }

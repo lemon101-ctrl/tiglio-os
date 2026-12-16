@@ -296,6 +296,90 @@ static void dns_receive(const u8 *p, int len)
     job.stage = 0;
 }
 
+/* --- nomi per i WebSocket: piu' domande insieme, con una piccola cache --- */
+#define RES_SLOTS 8
+static struct { char name[96]; u32 ip; int state; u16 seq; u64 start, retry, used; } res[RES_SLOTS];   /* state: 0 libero, 1 attesa, 2 trovato, -1 no */
+static u16 res_seq = 0x5100;
+
+static void res_send(int i)
+{
+    u8 q[128];
+    const char *name = res[i].name;
+    int n = 12, label;
+    memset(q, 0, sizeof(q));
+    put16(q, res[i].seq);
+    put16(q + 2, 0x0100);
+    put16(q + 4, 1);
+    while (*name && n < 110) {
+        label = n++;
+        while (*name && *name != '.' && n < 110) q[n++] = (u8)*name++;
+        q[label] = (u8)(n - label - 1);
+        if (*name == '.') name++;
+    }
+    q[n++] = 0;
+    put16(q + n, 1); put16(q + n + 2, 1);
+    send_udp(dns_server, 50001, 53, q, n + 4);
+}
+
+static void res_receive(const u8 *p, int len)
+{
+    int i = 12, q, a, k;
+    if (len < 12 || !(p[2] & 0x80)) return;
+    for (k = 0; k < RES_SLOTS; k++) if (res[k].state == 1 && res[k].seq == get16(p)) break;
+    if (k == RES_SLOTS) return;
+    q = get16(p + 4);
+    a = get16(p + 6);
+    while (q--) {
+        i = skip_name(p, len, i);
+        if (i < 0 || (i += 4) > len) { res[k].state = -1; return; }
+    }
+    while (a--) {
+        int size;
+        i = skip_name(p, len, i);
+        if (i < 0 || i + 10 > len) break;
+        size = get16(p + i + 8);
+        if (i + 10 + size > len) break;
+        if (get16(p + i) == 1 && size == 4) { res[k].ip = get32(p + i + 10); res[k].state = 2; return; }
+        i += 10 + size;
+    }
+    res[k].state = -1;
+}
+
+int net_resolve(const char *name, u32 *ip)
+{
+    int i, old = 0;
+    if (net_parse_ip(name, ip)) return 1;
+    for (i = 0; i < RES_SLOTS; i++)
+        if (res[i].state && str_eq(res[i].name, name)) {
+            res[i].used = ticks;
+            if (res[i].state == 2) { *ip = res[i].ip; return 1; }
+            return res[i].state == 1 ? 0 : -1;
+        }
+    if (!regs || dhcp_state != 2) return 0;
+    for (i = 0; i < RES_SLOTS; i++) {
+        if (res[i].state != 1 && res[i].used < res[old].used) old = i;
+        if (!res[i].state) { old = i; break; }
+    }
+    if (res[old].state == 1) return 0;                          /* tutte occupate: si riprova dopo */
+    str_copy(res[old].name, name, sizeof(res[old].name));
+    res[old].state = 1;
+    res[old].seq = ++res_seq;
+    res[old].start = res[old].used = ticks;
+    res[old].retry = ticks + 100;
+    res_send(old);
+    return 0;
+}
+
+static void res_poll(void)
+{
+    int i;
+    for (i = 0; i < RES_SLOTS; i++) {
+        if (res[i].state != 1) continue;
+        if (ticks - res[i].start > 500) res[i].state = -1;
+        else if (ticks >= res[i].retry) { res[i].retry = ticks + 100; res_send(i); }
+    }
+}
+
 /* --- ricezione --- */
 static void icmp_receive(u32 from, const u8 *p, int len)
 {
@@ -335,12 +419,13 @@ static void ip_receive(const u8 *p, int len)
     p += head;
     len = total - head;
     if (p[-head + 9] == 1) icmp_receive(from, p, len);
-    else if (p[-head + 9] == 6) web_receive(from, p, len);
+    else if (p[-head + 9] == 6) { if (!ws_receive(from, p, len)) web_receive(from, p, len); }
     else if (p[-head + 9] == 17 && len >= 8) {
         int size = get16(p + 4);
         if (size < 8 || size > len) return;
         if (get16(p + 2) == 68) dhcp_receive(p + 8, size - 8);
         else if (get16(p + 2) == 50000 && from == dns_server) dns_receive(p + 8, size - 8);
+        else if (get16(p + 2) == 50001 && from == dns_server) res_receive(p + 8, size - 8);
     }
 }
 
@@ -477,6 +562,7 @@ void net_poll(void)
         dhcp_send(1);
     }
 
+    res_poll();
     if (job.stage && ticks - job.start > 400) {
         if (job.web) dns_done = -1;
         else app_print(T("Nessuna risposta", "No reply"));

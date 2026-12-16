@@ -21,7 +21,7 @@ python -I "$root\tools\stub2c.py" "$out\winstub.obj" "$root\src\winstub.h"
 if ($LASTEXITCODE) { throw 'Errore in stub2c.py' }
 
 $objs = @("$out\isr.obj", "$out\user.obj")
-foreach ($name in 'boot', 'hw', 'gfx', 'lib', 'disk', 'mem', 'paging', 'task', 'apps', 'store', 'audio', 'pe', 'defender', 'css', 'html', 'layout', 'pci', 'net', 'web', 'tig', 'code', 'kernel') {
+foreach ($name in 'boot', 'hw', 'gfx', 'lib', 'disk', 'mem', 'paging', 'task', 'apps', 'store', 'audio', 'pe', 'defender', 'css', 'html', 'layout', 'pci', 'net', 'web', 'ws', 'tig', 'code', 'kernel') {
     & $cl /nologo /c /O2 /GS- /Gs1000000 /Zl /W3 "/Fo$out\$name.obj" "$root\src\$name.c"
     if ($LASTEXITCODE) { throw "Errore in $name.c" }
     $objs += "$out\$name.obj"
