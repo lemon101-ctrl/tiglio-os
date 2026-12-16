@@ -731,7 +731,20 @@ static void run(char *cmd)
         print(T("net  ping NOME|IP  hw  web INDIRIZZO|RICERCA (F7)", "net  ping NAME|IP  hw  web ADDRESS|SEARCH (F7)"));
         print(T("get INDIRIZZO (anche curl, wget)  downloads", "get ADDRESS (also curl, wget)  downloads"));
         print(T("defender scan|on|off  lock", "defender scan|on|off  lock"));
+        print(T("js CODICE (JavaScript)  jslog (console delle pagine)", "js CODE (JavaScript)  jslog (page console)"));
         print(T("F1 terminale  F2 note  F3 disegno  F4 info  Esc chiudi", "F1 terminal  F2 notes  F3 paint  F4 info  Esc close"));
+    } else if (str_eq(cmd, "js")) {
+        static char out[2048];
+        if (!*arg) { print(T("Uso: js CODICE   es. js [1,2,3].map(x=>x*2)", "Usage: js CODE   e.g. js [1,2,3].map(x=>x*2)")); return; }
+        js_eval_terminal(arg, out, sizeof(out));
+        if (js_console_text()[0]) { print(js_console_text()); js_console_clear(); }
+        print(out);
+    } else if (str_eq(cmd, "jslog")) {
+        const char *s = js_console_text();
+        int n = str_len(s), lines = 0, i;
+        for (i = n - 1; i > 0 && lines < ROWS - 3; i--) if (s[i - 1] == '\n') lines++;   /* solo la parte che sta sullo schermo */
+        print(s[0] ? s + i : T("(console vuota)", "(console empty)"));
+        if (str_eq(arg, "clear")) js_console_clear();
     } else if (str_eq(cmd, "clear")) {
         rows_used = 0;
     } else if (str_eq(cmd, "about")) {

@@ -20,6 +20,17 @@ time. Tiglio does not check revocation.
 
 Unmodified.
 
+## JavaScript
+
+| Part | Where | Author | License |
+|---|---|---|---|
+| QuickJS-ng 0.18.0, JavaScript engine | `third_party/quickjs` | Fabrice Bellard, Charlie Gordon, Ben Noordhuis and the QuickJS-ng contributors, https://github.com/quickjs-ng/quickjs | MIT, see `third_party/quickjs/LICENSE` |
+| musl 1.2.5 maths functions | `third_party/quickjs/libm` | Rich Felker and the musl contributors, https://musl.libc.org | MIT, see `third_party/quickjs/libm/COPYRIGHT.musl` |
+
+Small changes for Tiglio are marked `TIGLIO_JS` in `cutils.h` and `quickjs.c` (no threads,
+no Windows headers, UTC clock), and `libm.h` no longer includes musl's internal headers.
+`compat/`, `jslibc.c` and `jschk.asm` are ours (MIT).
+
 ## Fonts (third_party/fonts)
 
 - Noto Sans (Regular, Bold), Copyright 2022 The Noto Project Authors, SIL Open Font License 1.1 ([OFL.txt](third_party/fonts/OFL.txt))

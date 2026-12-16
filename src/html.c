@@ -133,6 +133,35 @@ int html_stylesheets(const char *p, const char *base, char urls[][URL_MAX], int 
     return n;
 }
 
+/* <script>: in ordine, quelli esterni con l'indirizzo, quelli nella pagina con posizione e lunghezza del codice.
+   Solo JavaScript classico: i moduli (type=module) e i dati (JSON, modelli) restano fuori. */
+int html_scripts(const char *html, const char *base, HtmlScript *out, int max)
+{
+    const char *p = html;
+    int n = 0;
+    for (; *p && n < max; p++)
+        if (*p == '<' && (p[1] == 's' || p[1] == 'S') && tag_is(p + 1, "script")) {
+            const char *end = tag_end(p + 1), *code, *q;
+            char type[48], src[URL_MAX];
+            type[0] = 0;
+            attribute(p + 1, end, "type", type, sizeof(type));
+            if (!*end) break;
+            code = end + 1;
+            for (q = code; *q && !(q[0] == '<' && q[1] == '/' && starts(q + 2, "script")); q++) ;
+            if (!type[0] || starts(type, "text/javascript") || starts(type, "application/javascript") ||
+                starts(type, "text/ecmascript") || starts(type, "application/x-javascript")) {
+                HtmlScript *s = &out[n];
+                s->src[0] = 0;
+                s->at = (int)(code - html);
+                s->len = (int)(q - code);
+                if (attribute(p + 1, end, "src", src, URL_MAX) && src[0]) { url_absolute(s->src, base, src); s->len = 0; }
+                if (s->src[0] || s->len > 0) n++;
+            }
+            p = *q ? q : q - 1;
+        }
+    return n;
+}
+
 /* ---------- testo ---------- */
 
 static int hexd(char c)
@@ -465,6 +494,7 @@ static void open_element(const char *tag, const char *end, const char *base, int
     if (!n) return;
     N[n].tag = (u8)tg;
     N[n].tagh = hash_name(name, nl, 1);
+    N[n].tname = pool_str(name, nl);
 
     attribute(tag, end, "class", cls, sizeof(cls));
     for (q = cls; *q;) {
@@ -545,6 +575,7 @@ static void open_element(const char *tag, const char *end, const char *base, int
         if (attribute(tag, end, "action", value, URL_MAX) && value[0] && !starts(value, "javascript:")) url_absolute(f->action, base, value);
         else str_copy(f->action, base, URL_MAX);
         f->post = (u8)(attribute(tag, end, "method", value, 8) && lower(value[0]) == 'p');
+        f->node = n;
         N[n].form = (short)++D->form_count;
     }
     if (tg == T_INPUT || tg == T_BUTTON || tg == T_TEXTAREA || tg == T_SELECT) add_field(n, tg, tag, end);
@@ -608,22 +639,29 @@ static void close_element(const char *tag)
         if (N[stk[i]].tagh == h) { sp = i; return; }
 }
 
+static int in_title;
+static void parse_html(const char *html, const char *base);
+
 static void build_dom(const char *html, const char *base)
 {
-    const char *p = html;
-    int in_title = 0;
-
     memset(&N[1], 0, sizeof(Node));
     N[1].kind = K_ELEM;
     N[1].img = -1;
     N[1].tagh = hash_name("html", 4, 1);
     N[1].tag = T_HTML;
+    N[1].tname = pool_str("html", 4);
     cascade(1, "", 0, "", 0);
     N[1].st.display = D_BLOCK;
     stk[0] = 0;
     stk[1] = 1;
     sp = 2;
+    in_title = 0;
+    parse_html(html, base);
+}
 
+static void parse_html(const char *html, const char *base)
+{
+    const char *p = html;
     while (*p && nnodes < MAX_NODES - 8 && plen < POOL_MAX - 4000) {
         if (*p == '<') {
             const char *tag = p + 1, *end;
@@ -746,6 +784,7 @@ void doc_build(Doc *d, const char *html, const char *base, int width)
     D = d;
     N = s->nodes;
     P = s->pool;
+    str_copy(s->base, base, URL_MAX);
     memset(&N[0], 0, sizeof(Node));
     nnodes = 2;
     plen = 1;
@@ -787,5 +826,222 @@ void doc_layout(Doc *d, int width)
     view_w = width;
     if (s->css_gen == css_gen && width != d->layout_w && (css_media_eval() | css_vunits))
         recascade();                                            /* la finestra ha passato un limite delle @media, o la pagina usa vw */
+    layout_root(d, width);
+}
+
+/* ---------- l'albero per JavaScript (src/js.c) ---------- */
+
+void dom_use(Doc *d)
+{
+    DomStore *s = (DomStore *)d->dom;
+    D = d;
+    if (!s) return;
+    N = s->nodes;
+    P = s->pool;
+    nnodes = s->nnodes;
+    plen = s->plen;
+}
+
+void dom_done(Doc *d)
+{
+    DomStore *s = (DomStore *)d->dom;
+    if (!s) return;
+    s->nnodes = nnodes;
+    s->plen = plen;
+}
+
+int dom_count(void) { return nnodes; }
+const char *dom_text(int n) { return N[n].kind == K_TEXT ? P + N[n].text : ""; }
+const char *dom_tag(int n) { return N[n].kind == K_ELEM && N[n].tname ? P + N[n].tname : ""; }
+
+static void unlink_node(int n)
+{
+    int p = N[n].parent, c, prev = 0;
+    if (!p) return;
+    for (c = N[p].first; c && c != n; c = N[c].next) prev = c;
+    if (c == n) {
+        if (prev) N[prev].next = N[n].next; else N[p].first = N[n].next;
+        if (N[p].last == n) N[p].last = prev;
+    }
+    N[n].parent = 0;
+    N[n].next = 0;
+}
+
+void dom_remove(int n) { if (n > 1 && n < nnodes) unlink_node(n); }
+
+/* Mette n dentro parent, prima di ref (0: in fondo). */
+void dom_insert(int parent, int n, int ref)
+{
+    int c, prev = 0, a;
+    if (n <= 1 || parent <= 0 || n >= nnodes || parent >= nnodes) return;
+    for (a = parent; a; a = N[a].parent) if (a == n) return;     /* non dentro se stesso */
+    if (ref == n) ref = N[n].next;                      /* prima di se stesso: resta dov'e' (come vuole il DOM) */
+    if (ref && (ref >= nnodes || N[ref].parent != parent)) ref = 0;
+    unlink_node(n);
+    N[n].parent = parent;
+    if (ref) {
+        for (c = N[parent].first; c && c != ref; c = N[c].next) prev = c;
+        N[n].next = ref;
+        if (prev) N[prev].next = n; else N[parent].first = n;
+    } else {
+        N[n].next = 0;
+        if (N[parent].last) N[N[parent].last].next = n; else N[parent].first = n;
+        N[parent].last = n;
+    }
+}
+
+int dom_new_element(const char *name)
+{
+    int n = new_node(0, K_ELEM), nl = 0;
+    char low[16];
+    if (!n) return 0;
+    while (name[nl] && nl < 15) { low[nl] = lower(name[nl]); nl++; }
+    low[nl] = 0;
+    N[n].tag = (u8)tag_id(low, nl);
+    N[n].tagh = hash_name(low, nl, 1);
+    N[n].tname = pool_str(low, nl);
+    return n;
+}
+
+int dom_new_text(const char *s, int n)
+{
+    int t = new_node(0, K_TEXT);
+    if (!t) return 0;
+    N[t].text = pool_str(s, n);
+    N[t].tlen = n;
+    return t;
+}
+
+void dom_set_text(int n, const char *s, int len)
+{
+    if (N[n].kind == K_TEXT) { N[n].text = pool_str(s, len); N[n].tlen = len; return; }
+    while (N[n].first) unlink_node(N[n].first);
+    if (len) { int t = dom_new_text(s, len); if (t) dom_insert(n, t, 0); }
+}
+
+/* innerHTML: i figli vengono dal testo HTML, con gli stili della pagina */
+void dom_set_html(int n, const char *html, const char *base)
+{
+    if (N[n].kind != K_ELEM) return;
+    while (N[n].first) unlink_node(N[n].first);
+    if (D->dom && ((DomStore *)D->dom)->css_gen == css_gen) inline_styles(html);    /* <style> aggiunti dagli script */
+    stk[0] = 0;
+    stk[1] = n;
+    sp = 2;
+    in_title = 0;
+    parse_html(html, base);
+}
+
+/* attributi: "nome\1valore\0...\0" */
+int dom_get_attr(int n, const char *name, char *out, int max)
+{
+    const char *a;
+    int nl = str_len(name);
+    out[0] = 0;
+    if (N[n].kind != K_ELEM || !N[n].attrs) return 0;
+    for (a = P + N[n].attrs; *a; a += str_len(a) + 1) {
+        int k = 0;
+        while (k < nl && a[k] == lower(name[k])) k++;
+        if (k == nl && a[k] == 1) { str_copy(out, a + k + 1, max); return 1; }
+    }
+    return 0;
+}
+
+/* nome e valore di un attributo dato il numero (per element.attributes); 0 se non c'e' */
+int dom_attr_at(int n, int i, char *name, int nmax, char *val, int vmax)
+{
+    const char *a;
+    if (N[n].kind != K_ELEM || !N[n].attrs) return 0;
+    for (a = P + N[n].attrs; *a; a += str_len(a) + 1, i--)
+        if (!i) {
+            int k = 0;
+            while (a[k] && a[k] != 1 && k < nmax - 1) { name[k] = a[k]; k++; }
+            name[k] = 0;
+            str_copy(val, a[k] == 1 ? a + k + 1 : "", vmax);
+            return 1;
+        }
+    return 0;
+}
+
+static void set_classes(int n, const char *v)
+{
+    N[n].ncls = 0;
+    while (*v) {
+        const char *b;
+        while (*v == ' ' || *v == '\t' || *v == '\n') v++;
+        b = v;
+        while (*v && *v != ' ' && *v != '\t' && *v != '\n') v++;
+        if (v > b && N[n].ncls < 24) N[n].cls[N[n].ncls++] = hash_name(b, (int)(v - b), 0);
+    }
+}
+
+/* value 0: toglie l'attributo */
+void dom_set_attr(int n, const char *name, const char *value)
+{
+    static char buf[4096];
+    const char *a;
+    int o = 0, nl = str_len(name), k;
+    if (N[n].kind != K_ELEM || nl > 40) return;
+    if (N[n].attrs)
+        for (a = P + N[n].attrs; *a; a += str_len(a) + 1) {
+            int l = str_len(a);
+            for (k = 0; k < nl && a[k] == lower(name[k]); k++) ;
+            if (k == nl && a[k] == 1) continue;                     /* quello vecchio */
+            if (o + l + 2 >= (int)sizeof(buf)) break;
+            memcpy(buf + o, a, l + 1);
+            o += l + 1;
+        }
+    if (value && o + nl + str_len(value) + 3 < (int)sizeof(buf)) {
+        for (k = 0; k < nl; k++) buf[o++] = lower(name[k]);
+        buf[o++] = 1;
+        k = str_len(value);
+        memcpy(buf + o, value, k);
+        o += k;
+        buf[o++] = 0;
+    }
+    buf[o] = 0;
+    N[n].attrs = o ? pool_str(buf, o) : 0;
+    if (ieq(name, nl, "id")) N[n].idh = value && *value ? hash_name(value, str_len(value), 0) : 0;
+    else if (ieq(name, nl, "class")) set_classes(n, value ? value : "");
+    else if (ieq(name, nl, "style")) N[n].style_at = value ? pool_str(value, str_len(value)) : 0;
+    else if (ieq(name, nl, "hidden")) { if (value) N[n].pad |= 1; else N[n].pad &= (u8)~1; }
+    else if (ieq(name, nl, "href") && N[n].tag == T_A && value && D->link_count < MAX_LINKS &&
+             !starts(value, "javascript:") && value[0] != '#') {
+        url_absolute(D->links[D->link_count], ((DomStore *)D->dom)->base, value);
+        N[n].link = (u16)++D->link_count;
+    }
+}
+
+/* style.prop = valore: si aggiunge in fondo allo style="" dell'elemento */
+void dom_add_style(int n, const char *decl)
+{
+    static char buf[2048];
+    if (N[n].kind != K_ELEM) return;
+    buf[0] = 0;
+    if (N[n].style_at) str_copy(buf, P + N[n].style_at, sizeof(buf) - 200);
+    append(buf, ";", sizeof(buf));
+    append(buf, decl, sizeof(buf));
+    N[n].style_at = pool_str(buf, str_len(buf));
+}
+
+/* Dopo le modifiche di JavaScript: stili di nuovo per tutta la pagina, poi impaginazione. */
+void dom_restyle(Doc *d, int width)
+{
+    int n;
+    dom_use(d);
+    cascade(1, "", 0, "", 0);
+    N[1].st.display = D_BLOCK;
+    for (n = N[1].first; n; ) {                         /* in ordine d'albero: prima il genitore */
+        Node *nd = &N[n];
+        if (nd->kind == K_ELEM && !(nd->pad & 2)) {
+            cascade(n, nd->hint_at ? P + nd->hint_at : "", nd->hint_at ? str_len(P + nd->hint_at) : 0,
+                    nd->style_at ? P + nd->style_at : "", nd->style_at ? str_len(P + nd->style_at) : 0);
+            if ((nd->pad & 1) || (nd->tag == T_IMG && nd->img < 0)) nd->st.display = D_NONE;
+        }
+        if (nd->kind == K_ELEM && nd->first) { n = nd->first; continue; }
+        while (n && !N[n].next) n = N[n].parent;
+        if (n) n = N[n].next;
+    }
+    dom_done(d);
     layout_root(d, width);
 }

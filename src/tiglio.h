@@ -300,6 +300,9 @@ int  paging_identity(u64 phys);             /* rende raggiungibili registri sopr
 /* --- servizi per le app --- */
 void app_clipboard(const char *text, int len);
 const char *clipboard_text(void);
+int  js_eval_terminal(const char *src, char *out, int max);
+const char *js_console_text(void);
+void js_console_clear(void);
 int  app_music_read(const char *name, u8 *out, int max);
 int  app_music_write(const char *name, const u8 *data, int len);
 int  app_music_name(int index, char *out);

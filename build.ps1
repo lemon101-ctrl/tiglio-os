@@ -53,6 +53,17 @@ foreach ($file in "$root\src\tls.c", "$out\trust_anchors.c") {
 }
 $objs += "$out\bearssl.lib"
 
+# JavaScript: QuickJS-ng con la sua libreria C minima, il ponte con le pagine (js.c) e dom.js
+& "$root\tools\build_qjs.ps1" $bin $vcinc $out
+$qjs = Join-Path $root 'third_party\quickjs'
+& $cl /nologo /c /O2 /GS- /Gs1000000 /Zl /W3 /X /std:c11 "/I$qjs\compat" "/I$vcinc" "/I$qjs" "/I$root\src" /DTIGLIO_JS /DNDEBUG "/Fo$out\js.obj" "$root\src\js.c"
+if ($LASTEXITCODE) { throw 'Errore in js.c' }
+python -I "$root\tools\js2c.py" "$root\src\dom.js" "$out\domjs.c"
+if ($LASTEXITCODE) { throw 'Errore in dom.js' }
+& $cl /nologo /c /O2 /GS- /Zl /W3 "/Fo$out\domjs.obj" "$out\domjs.c"
+if ($LASTEXITCODE) { throw 'Errore in domjs.c' }
+$objs += "$out\js.obj", "$out\domjs.obj", "$out\quickjs.lib"
+
 # font, icone e puntatori
 python "$root\tools\art2c.py" "$root\third_party\fonts" "$out\art.c"
 if ($LASTEXITCODE) { throw 'Errore nella grafica (serve Pillow)' }

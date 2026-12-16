@@ -24,7 +24,7 @@ static Tab *tab = tabs;
 static int tab_count = 1, tab_now, visible = 20, view_width = 1000, view_height = 500;
 
 /* cio' che si sta scaricando */
-enum { GET_PAGE, GET_SHEET, GET_IMAGE, GET_FILE };
+enum { GET_PAGE, GET_SHEET, GET_IMAGE, GET_FILE, GET_SCRIPT };
 static int job, image_job;
 static FetchDone file_done;
 static Tab *job_tab;
@@ -60,13 +60,21 @@ static void append(char *dst, const char *src, int max)
 }
 
 static void request_url_load(const char *url);
+static void scripts_run(void);
+#define MAX_SCRIPTS 48
+static HtmlScript scripts[MAX_SCRIPTS];
+static char *script_code[MAX_SCRIPTS];
+static int script_count, script_next, script_ready;
+static Tab *script_tab;
+static char pending_nav[URL_MAX];
+
 static void finish(void);
 
 /* ---------- cookie ----------
    Restano solo in memoria e spariscono allo spegnimento. Si accettano e si mandano
    solo per le pagine aperte, mai per fogli o immagini di altri siti (niente tracciamento). */
 #define MAX_COOKIES 120
-typedef struct { char domain[64], path[64], name[64], value[420]; u8 used, secure, host_only; } Cookie;
+typedef struct { char domain[64], path[64], name[64], value[420]; u8 used, secure, host_only, http_only; } Cookie;
 static Cookie jar[MAX_COOKIES];
 static int jar_next;
 static char post_body[4096];
@@ -97,8 +105,9 @@ static int path_match(const char *p, const char *cp)
     return cp[n - 1] == '/' || p[n] == 0 || p[n] == '/' || p[n] == '?' || str_eq(cp, "/");
 }
 
-/* Set-Cookie: nome=valore; Domain=...; Path=...; Max-Age=...; Expires=...; Secure */
-static void cookie_set(const char *s)
+/* Set-Cookie: nome=valore; Domain=...; Path=...; Max-Age=...; Expires=...; Secure; HttpOnly
+   from_script: da document.cookie, che non puo' toccare i cookie HttpOnly */
+static void cookie_set_for(const char *s, const char *host, const char *path, int from_script)
 {
     Cookie c;
     int i, k, gone = 0;
@@ -138,7 +147,9 @@ static void cookie_set(const char *s)
                     break;
                 }
         } else if (str_eq(an, "secure")) c.secure = 1;
+        else if (str_eq(an, "httponly")) c.http_only = 1;
     }
+    if (from_script && c.http_only) return;
     if (!c.domain[0]) { str_copy(c.domain, host, sizeof(c.domain)); c.host_only = 1; }
     if (!c.path[0]) {                                         /* la cartella della pagina */
         int last = 0;
@@ -149,6 +160,7 @@ static void cookie_set(const char *s)
     c.used = 1;
     for (i = 0; i < MAX_COOKIES; i++)
         if (jar[i].used && str_eq(jar[i].name, c.name) && str_eq(jar[i].domain, c.domain) && str_eq(jar[i].path, c.path)) {
+            if (from_script && jar[i].http_only) return;
             if (gone) jar[i].used = 0; else jar[i] = c;
             return;
         }
@@ -158,13 +170,13 @@ static void cookie_set(const char *s)
     jar[i] = c;
 }
 
-static void cookie_header(char *to, int max)
+static void cookie_header_for(char *to, int max, const char *host, const char *path, int secure, int from_script)
 {
     int i;
     to[0] = 0;
     for (i = 0; i < MAX_COOKIES; i++) {
         Cookie *c = &jar[i];
-        if (!c->used || (c->secure && !secure)) continue;
+        if (!c->used || (c->secure && !secure) || (from_script && c->http_only)) continue;
         if (c->host_only ? !(str_len(host) == str_len(c->domain) && url_starts(host, c->domain)) : !domain_match(host, c->domain)) continue;
         if (!path_match(path, c->path)) continue;
         if (str_len(to) + str_len(c->name) + str_len(c->value) + 3 >= max) break;
@@ -173,6 +185,37 @@ static void cookie_header(char *to, int max)
         append(to, "=", max);
         append(to, c->value, max);
     }
+}
+
+static void cookie_set(const char *s) { cookie_set_for(s, host, path, 0); }
+static void cookie_header(char *to, int max) { cookie_header_for(to, max, host, path, secure, 0); }
+
+/* host e percorso di un indirizzo, per document.cookie */
+static void split_url(const char *url, char *h, int hmax, char *p, int pmax, int *sec)
+{
+    int n = 0;
+    *sec = !url_starts(url, "http://");
+    if (url_starts(url, "https://")) url += 8; else if (url_starts(url, "http://")) url += 7;
+    while (*url && *url != '/' && *url != '?' && *url != '#' && *url != ':' && n < hmax - 1) h[n++] = lc(*url++);
+    h[n] = 0;
+    while (*url && *url != '/' && *url != '?') url++;
+    str_copy(p, *url == '/' ? url : "/", pmax);
+}
+
+void web_cookie_get(const char *url, char *out, int max)
+{
+    char h[96], p[URL_MAX];
+    int sec;
+    split_url(url, h, sizeof(h), p, sizeof(p), &sec);
+    cookie_header_for(out, max, h, p, sec, 1);
+}
+
+void web_cookie_put(const char *url, const char *line)
+{
+    char h[96], p[URL_MAX];
+    int sec;
+    split_url(url, h, sizeof(h), p, sizeof(p), &sec);
+    cookie_set_for(line, h, p, 1);
 }
 
 int web_cookie_count(void)
@@ -192,6 +235,15 @@ static void fail(const char *why)
     if (was == GET_FILE) { if (file_done) file_done(0, 0, 0); return; }
     if (was == GET_IMAGE) return;               /* si passa alla prossima */
     if (was == GET_SHEET) { job = GET_SHEET; finish(); return; }
+    if (was == GET_SCRIPT) {                    /* script non scaricato: si salta */
+        if (script_tab && script_next < script_count) {
+            script_code[script_next] = kmalloc(1);
+            if (script_code[script_next]) script_code[script_next][0] = 0;
+            else script_next++;
+        }
+        scripts_run();
+        return;
+    }
     job_tab->status = why;
 }
 
@@ -199,14 +251,78 @@ static void fail(const char *why)
 #include "http.inc"
 #undef status
 
+/* ---------- JavaScript della pagina (src/js.c) ----------
+   Gli script si eseguono in ordine dopo che la pagina e' gia' visibile: quelli
+   nella pagina subito, quelli esterni appena scaricati. Poi DOMContentLoaded e load. */
+
+static void scripts_drop(void)
+{
+    int i;
+    for (i = 0; i < script_count; i++) { kfree(script_code[i]); script_code[i] = 0; }
+    script_count = script_next = 0;
+    script_ready = 1;
+    script_tab = 0;
+}
+
+static void js_stop(void)
+{
+    js_page_close(0);
+    scripts_drop();
+}
+
+const char *web_page_url(void) { return script_tab ? script_tab->current : tab->current; }
+void web_navigate(const char *url) { str_copy(pending_nav, url, URL_MAX); }       /* dopo che lo script ha finito */
+
+/* esegue gli script pronti, in ordine; si ferma al primo esterno da scaricare */
+static void scripts_run(void)
+{
+    while (script_tab && script_next < script_count) {
+        HtmlScript *s = &scripts[script_next];
+        if (s->src[0] && !script_code[script_next]) {
+            if (state != IDLE || job != GET_PAGE || !net_ip()) return;
+            job = GET_SCRIPT;
+            job_tab = script_tab;
+            redirects = 0;
+            request_url_load(s->src);
+            return;
+        }
+        if (script_code[script_next] && script_code[script_next][0])
+            js_page_run(&script_tab->doc, script_code[script_next], str_len(script_code[script_next]), s->src[0] ? s->src : script_tab->current);
+        kfree(script_code[script_next]);
+        script_code[script_next] = 0;
+        script_next++;
+    }
+    if (script_tab && !script_ready) {
+        script_ready = 1;
+        js_page_ready(&script_tab->doc);
+    }
+}
+
 static void show_page(void)
 {
     Doc *d = &job_tab->doc;
+    int i;
+    js_stop();
     doc_clear(d);
     doc_build(d, html, job_tab->current, view_width);
     job_tab->top = 0;
+    script_count = html_scripts(html, job_tab->current, scripts, MAX_SCRIPTS);
+    for (i = 0; i < script_count; i++) {
+        script_code[i] = 0;
+        if (!scripts[i].src[0]) {
+            script_code[i] = kmalloc((u64)scripts[i].len + 1);
+            if (script_code[i]) { memcpy(script_code[i], html + scripts[i].at, scripts[i].len); script_code[i][scripts[i].len] = 0; }
+        }
+    }
     kfree(html);
     html = 0;
+    if (d->dom) {
+        js_page_open(d);
+        script_tab = job_tab;
+        script_next = 0;
+        script_ready = 0;
+        scripts_run();
+    }
 }
 
 /* ---------- download di file ---------- */
@@ -486,6 +602,14 @@ static void finish(void)
             im->h = ih;
             if (im->pixels) doc_layout(&job_tab->doc, job_tab->doc.layout_w);
         }
+    } else if (was == GET_SCRIPT) {
+        if (script_tab && script_next < script_count) {
+            char *c = kmalloc((u64)n + 1);
+            if (c && code == 200) { memcpy(c, body, n); c[n] = 0; }
+            else if (c) c[0] = 0;
+            script_code[script_next] = c;
+        }
+        scripts_run();
     } else if (was == GET_SHEET) {
         if (code == 200) {
             queue_imports(body, n);
@@ -593,6 +717,7 @@ static void load(const char *url)
 {
     focus = -1;
     cancel();
+    js_stop();
     job_tab = tab;
     doc_clear(&tab->doc);                       /* mai il testo vecchio sotto un indirizzo nuovo */
     tab->top = 0;
@@ -681,7 +806,19 @@ void web_poll(void)
             if (state == CONNECT) segment(0x02, snd_seq, 0, 0);
             else if (out_acked < out_sent) { out_sent = out_acked; send_queued(); }
         }
-    } else next_image();
+    } else {
+        if (script_tab && script_next < script_count) scripts_run();
+        if (state == IDLE) next_image();
+    }
+    js_poll();
+    if (pending_nav[0]) {                       /* location.href = ... da uno script */
+        char u[URL_MAX];
+        str_copy(u, pending_nav, URL_MAX);
+        pending_nav[0] = 0;
+        if (script_tab) tab = script_tab, tab_now = (int)(script_tab - tabs);
+        str_copy(tab->previous, tab->current, URL_MAX);
+        load(u);
+    }
 }
 
 int web_loading(void) { return state != IDLE; }
@@ -711,6 +848,7 @@ static void close_tab(void)
 {
     int i;
     if (job != GET_FILE) cancel();
+    js_stop();                                  /* le schede si spostano: il motore non deve puntare a quella vecchia */
     bar_len = 0;
     bar[0] = 0;
     doc_clear(&tab->doc);
@@ -743,7 +881,8 @@ static void unwrap(char *url)
     if (starts(real, "http")) str_copy(url, real, URL_MAX);
 }
 
-enum { W_TAB = 20, W_CLOSE = 30, W_NEW = 40, W_BACK, W_RELOAD, W_BAR, W_SITE = 50, W_LINK = 100 };
+enum { W_TAB = 20, W_CLOSE = 30, W_NEW = 40, W_BACK, W_RELOAD, W_BAR, W_PAGE, W_SITE = 50, W_LINK = 100 };
+static int page_x0, page_y0;                   /* dove inizia la pagina sullo schermo */
 
 /* ---------- moduli ---------- */
 
@@ -785,11 +924,12 @@ static void submit(int form, int by)
     Form *fm;
     char url[URL_MAX];
     int i, n = 0;
-    if (form < 1 || form > d->form_count) {
-        tab->status = T("Questo pulsante funziona solo con JavaScript", "This button needs JavaScript");
+    if (form < 1 || form > d->form_count) {             /* pulsante fuori da un modulo: lo gestiscono gli script */
+        if (!js_page_active(d)) tab->status = T("Questo pulsante funziona solo con JavaScript", "This button needs JavaScript");
         return;
     }
     fm = &d->forms[form - 1];
+    if (js_page_active(d) && fm->node && js_page_submit(d, fm->node)) return;     /* lo script invia da se' */
     if (by < 0)                                         /* Invio in una casella: vale il primo pulsante */
         for (i = 0; i < d->field_count; i++)
             if (d->fields[i].form == form && d->fields[i].kind == FK_SUBMIT) { by = i; break; }
@@ -830,7 +970,21 @@ static void field_click(int i)
             if (d->fields[k].kind == FK_RADIO && d->fields[k].form == f->form && str_eq(d->fields[k].name, f->name)) d->fields[k].checked = 0;
         f->checked = 1;
     } else if (f->kind == FK_SUBMIT) submit(f->form, i);
-    else if (f->kind == FK_BUTTON) tab->status = T("Questo pulsante funziona solo con JavaScript", "This button needs JavaScript");
+    else if (f->kind == FK_BUTTON && !js_page_active(d)) tab->status = T("Questo pulsante funziona solo con JavaScript", "This button needs JavaScript");
+}
+
+/* Un campo attivato (clic, Spazio, Invio): prima lo sanno gli script, che possono fermare l'invio. */
+static void field_activate(int i)
+{
+    Doc *d = &tab->doc;
+    int k, node = 0, prevented = 0;
+    if (js_page_active(d) && d->items) {
+        for (k = 0; k < d->count && !node; k++) if (d->items[k].link == FIELD_LINK + i) node = d->items[k].node;
+        if (node) prevented = js_page_click(d, node);
+    }
+    if (i < 0 || i >= d->field_count) return;
+    if (prevented && d->fields[i].kind == FK_SUBMIT) { focus = -1; return; }
+    field_click(i);
 }
 
 /* Tab: il prossimo campo visibile, come nei browser; la pagina scorre fino a lui. */
@@ -844,7 +998,8 @@ int web_tab_key(void)
         i = (focus + k + d->field_count) % d->field_count;
         if (focus < 0) i = k - 1;
         f = &d->fields[i];
-        if (f->disabled || f->kind == FK_HIDDEN || f->kind == FK_SELECT || f->kind == FK_BUTTON || f->kind == FK_FILE) continue;
+        if (f->disabled || f->kind == FK_HIDDEN || f->kind == FK_SELECT || f->kind == FK_FILE) continue;
+        if (f->kind == FK_BUTTON && !js_page_active(d)) continue;
         for (j = 0; j < d->count; j++)
             if (d->items[j].link == FIELD_LINK + i && d->items[j].type != I_GROUP) break;
         if (j == d->count) continue;                    /* nascosto dalla pagina */
@@ -857,13 +1012,15 @@ int web_tab_key(void)
     return 0;
 }
 
+void web_key(int type, char c);
 static void field_key(int type, char c)
 {
     Field *f = &tab->doc.fields[focus];
     int n = str_len(f->value);
     if (type == EV_ESC) { focus = -1; return; }
     if (!text_kind(f)) {                                /* casella, scelta o pulsante: Spazio o Invio */
-        if (type == EV_KEY && (c == ' ' || c == '\n')) { int i = focus; field_click(i); if (focus < 0 && f->kind != FK_SUBMIT) focus = i; }
+        if (type == EV_KEY && (c == ' ' || c == '\n')) { int i = focus; field_activate(i); if (focus < 0 && (f->kind != FK_SUBMIT || state == IDLE)) focus = i; }
+        else if (type == EV_KEY && (u8)c > ' ') { focus = -1; web_key(type, c); }   /* si scrive: va nella barra */
         return;
     }
     if (type == EV_PASTE) {
@@ -961,9 +1118,28 @@ void web_key(int type, char c)
     }
 }
 
+/* l'elemento della pagina sotto il puntatore */
+static int node_at_pointer(void)
+{
+    Doc *d = &tab->doc;
+    int i, px = mouse_x - page_x0, py = mouse_y - page_y0 + tab->top;
+    for (i = d->count - 1; i >= 0 && d->items; i--) {
+        const Item *it = &d->items[i];
+        if (it->type == I_GROUP || !it->node) continue;
+        if (px >= it->x && px < it->x + it->w && py >= it->y && py < it->y + it->h) return it->node;
+    }
+    return 1;
+}
+
 void web_click(int code, int mx)
 {
     (void)mx;
+    if (code >= W_LINK + FIELD_LINK) { field_activate(code - W_LINK - FIELD_LINK); return; }
+    if (code == W_PAGE || code >= W_LINK) {
+        int prevented = js_page_active(&tab->doc) ? js_page_click(&tab->doc, node_at_pointer()) : 0;
+        if (code == W_PAGE) return;
+        if (prevented && code < W_LINK + FIELD_LINK) return;   /* lo script gestisce il link da se' */
+    }
     if (code >= W_LINK + FIELD_LINK) { field_click(code - W_LINK - FIELD_LINK); return; }
     focus = -1;
     if (code == W_BAR) return;                          /* si torna a scrivere nella barra */
@@ -1086,6 +1262,9 @@ static void draw_document(int x, int py, int w, int bottom)
     u32 back = d->page_bg;
 
     gfx_rect(x, py, w, view, back);
+    page_x0 = x;
+    page_y0 = py;
+    if (js_page_active(d)) ui_hit(x, py, w, view, W_PAGE);       /* i clic arrivano agli script anche fuori dai link */
     view_height = view;
     view_h = view;
     view_width = w - 14;                        /* anche prima della prima pagina: si costruisce gia' alla misura giusta */

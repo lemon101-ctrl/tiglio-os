@@ -41,6 +41,7 @@ typedef struct {
     u16 link;
     short img, span;
     short form, field;                  /* modulo in cui sta (da 1), campo (da 1) */
+    int tname;                          /* nome del tag nel pool (minuscolo), per JavaScript */
     u32 tagh, idh, cls[24];
     int text, tlen;
     short wattr, hattr;
@@ -53,7 +54,7 @@ typedef struct {
 #define MAX_NODES 9000
 #define POOL_MAX  (700 * 1024)
 
-typedef struct { Node *nodes; char *pool; int nnodes, plen, css_gen; } DomStore;
+typedef struct { Node *nodes; char *pool; int nnodes, plen, css_gen; char base[URL_MAX]; } DomStore;
 
 extern Doc *D;                          /* documento in costruzione */
 extern Node *N;                         /* l'albero: 0 non usato, 1 radice */

@@ -2007,6 +2007,40 @@ static int rule_match(const Rule *r, int n)
     return 1;
 }
 
+/* document.querySelectorAll: gli elementi dentro root (0 tutta la pagina), in ordine,
+   che corrispondono a uno dei selettori separati da virgole. Ritorna quanti, -1 se il selettore non vale. */
+int css_select(const char *sel, int root, int *out, int max)
+{
+    static Comp parts[8][SEL_PARTS];
+    static u8 np[8];
+    int nsel = 0, found = 0, n, i, keep = asel_count;
+    const char *s = sel;
+    while (*s && nsel < 8) {
+        const char *b = s;
+        int depth = 0;
+        Rule r;
+        while (*s && (depth || *s != ',')) { if (*s == '(' || *s == '[') depth++; else if ((*s == ')' || *s == ']') && depth) depth--; s++; }
+        if (!parse_selector(b, s, &r)) { asel_count = keep; return -1; }
+        memcpy(parts[nsel], r.c, sizeof(Comp) * r.n);
+        np[nsel++] = r.n;
+        if (*s == ',') s++;
+    }
+    for (n = 2; n < nnodes && found < max; n++) {
+        int a;
+        if (N[n].kind != K_ELEM) continue;
+        if (root) { for (a = N[n].parent; a && a != root; a = N[a].parent) ; if (!a) continue; }
+        else { for (a = n; a && a != 1; a = N[a].parent) ; if (!a) continue; }    /* staccati: no */
+        for (i = 0; i < nsel; i++) {
+            Rule r;
+            r.c = parts[i];
+            r.n = np[i];
+            if (rule_match(&r, n)) { out[found++] = n; break; }
+        }
+    }
+    asel_count = keep;
+    return found;
+}
+
 static void style_init(Style *s, const Style *p)
 {
     memset(s, 0, sizeof(*s));

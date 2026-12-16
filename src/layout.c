@@ -36,6 +36,7 @@ static int len_px(Len l, int base)
     return l.k == 1 ? l.v : l.k == 2 ? (int)((long long)base * l.v / 10000) : 0;
 }
 
+static int cur_node;                    /* elemento che si sta impaginando */
 static Item *add_item(int type)
 {
     Item *it;
@@ -43,6 +44,7 @@ static Item *add_item(int type)
     it = &D->items[D->count++];
     memset(it, 0, sizeof(*it));
     it->type = (u8)type;
+    it->node = cur_node;
     return it;
 }
 
@@ -570,6 +572,8 @@ static void walk(Flow *f, int n)
             int save = cur_link, lead = st->margin[3] + st->padding[3] + st->border[3], tail = st->margin[1] + st->padding[1] + st->border[1];
             int deco = inline_deco(st) && deco_n < DECO_MAX, k = deco_n;
             u32 save_under = cur_under;
+            int save_node = cur_node;
+            cur_node = c;
             if (nd->link) cur_link = nd->link;
             if (deco) {
                 if (!f->open) begin_line(f);
@@ -591,6 +595,7 @@ static void walk(Flow *f, int n)
                 cur_under = save_under;
             }
             cur_link = save;
+            cur_node = save_node;
         } else if (inline_level(st->display)) put_iblock(f, c);
         else flow_block_child(f, c);
     }
@@ -972,9 +977,10 @@ static int layout_block(int n, int x, int y, int w, int ow, int *bgi_out)
     int pt = st->padding[0], pr = st->padding[1], pb = st->padding[2], pl = st->padding[3];
     int bt = st->border[0], br = st->border[1], bb = st->border[2], bl = st->border[3];
     int extra = pl + pr + bl + br, aw, bw, cw, bx, rect = -1, inner_x, inner_y, h, total, trail = 0, d = st->display;
-    int save_link = cur_link;
+    int save_link = cur_link, save_node = cur_node;
     u32 save_under = cur_under;
 
+    cur_node = n;
     if (nd->link) cur_link = nd->link;
     aw = (ow != -1 ? ow : w) - ml - mr;              /* -1: larghezza libera; altri valori (anche negativi) sono la larghezza esterna */
     if (aw < 0) aw = 0;
@@ -1082,6 +1088,7 @@ static int layout_block(int n, int x, int y, int w, int ow, int *bgi_out)
     if (rect >= 0) D->items[rect].h = total;
     cur_under = save_under;
     cur_link = save_link;
+    cur_node = save_node;
     last_mb = st->margin[2];
     if (!pb && !bb && trail > last_mb) last_mb = trail;
     if (bgi_out) *bgi_out = rect;

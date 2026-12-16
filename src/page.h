@@ -25,6 +25,7 @@ typedef struct {
     int x, y, w, h;
     u32 color, color2, color3;  /* testo: colore; rettangolo: sfondo, bordo, sfondo sotto */
     int text;                   /* posizione del testo in Doc.text */
+    int node;                   /* elemento dell'albero che l'ha prodotto (per i clic di JavaScript) */
 } Item;
 
 /* Moduli: caselle di testo, scelte e pulsanti che si inviano al sito. */
@@ -32,7 +33,7 @@ typedef struct {
 #define MAX_FIELDS 160
 #define FIELD_LINK 0x4000       /* link da qui in su: campo di un modulo (link - FIELD_LINK) */
 enum { FK_TEXT, FK_PASSWORD, FK_HIDDEN, FK_CHECK, FK_RADIO, FK_SUBMIT, FK_BUTTON, FK_SELECT, FK_AREA, FK_FILE };
-typedef struct { char action[URL_MAX]; u8 post; } Form;
+typedef struct { char action[URL_MAX]; u8 post; int node; } Form;
 typedef struct {
     short form;                 /* 1.. numero del modulo, 0 fuori da ogni modulo */
     u8 kind, checked, disabled, edited;
@@ -69,5 +70,36 @@ void css_add_media(const char *css, int len, const char *media);
 void doc_build(Doc *d, const char *html, const char *base, int width);
 void doc_layout(Doc *d, int width);     /* rifa' l'impaginazione (nuova larghezza o immagini arrivate) */
 void url_absolute(char *to, const char *base, const char *href);
+typedef struct { char src[URL_MAX]; int at, len; } HtmlScript;
+int  html_scripts(const char *html, const char *base, HtmlScript *out, int max);
+
+/* albero della pagina per JavaScript (html.c) */
+void dom_use(Doc *d);
+void dom_done(Doc *d);
+int  dom_count(void);
+const char *dom_text(int n);
+const char *dom_tag(int n);
+void dom_remove(int n);
+void dom_insert(int parent, int n, int ref);
+int  dom_new_element(const char *name);
+int  dom_new_text(const char *s, int n);
+void dom_set_text(int n, const char *s, int len);
+void dom_set_html(int n, const char *html, const char *base);
+int  dom_get_attr(int n, const char *name, char *out, int max);
+int  dom_attr_at(int n, int i, char *name, int nmax, char *val, int vmax);
+void dom_set_attr(int n, const char *name, const char *value);
+void dom_add_style(int n, const char *decl);
+void dom_restyle(Doc *d, int width);
+int  css_select(const char *sel, int root, int *out, int max);
 int  url_starts(const char *s, const char *prefix);
 void gfx_image_scaled(int x, int y, int w, int h, const u32 *argb, int sw, int sh);
+
+/* JavaScript (js.c) */
+void js_page_open(Doc *d);
+void js_page_close(Doc *d);
+void js_page_run(Doc *d, const char *code, int len, const char *name);
+void js_page_ready(Doc *d);
+int  js_page_click(Doc *d, int node);
+int  js_page_submit(Doc *d, int node);
+int  js_page_active(Doc *d);
+void js_poll(void);

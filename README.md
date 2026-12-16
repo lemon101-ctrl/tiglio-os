@@ -10,7 +10,7 @@ A small operating system written from scratch, for learning and for fun.
 
 ## What it does
 
-- Own UEFI bootloader and x86-64 kernel. Third-party parts: the HTTPS library, the image decoder and the fonts (see [credits](THIRD_PARTY.md))
+- Own UEFI bootloader and x86-64 kernel. Third-party parts: the HTTPS library, the image decoder, the JavaScript engine and the fonts (see [credits](THIRD_PARTY.md))
 - First-boot setup: language (English or Italian), keyboard, pointer, wallpaper. All changeable later in Settings
 - Desktop and taskbar with icons, movable windows
 - Terminal, notes, paint, file manager and settings
@@ -30,12 +30,17 @@ A small operating system written from scratch, for learning and for fun.
 
 ![A page in the Tiglio browser](docs/screenshot-web.png)
 
-The browser is Tiglio's own code; encryption is done by BearSSL and PNG, JPEG and GIF
-images are decoded by stb_image. It shows text, links, images and part of a page's style
-(colours, backgrounds, bold, headings, centring, hidden parts), in up to 4 tabs.
-It does **not** do CSS layout (columns, flex, grid), JavaScript, forms, SVG or WebP, so
-pages look simpler than in Chrome or Firefox, and sites that need JavaScript (YouTube,
-Gmail and the like) do not work. It speaks TLS 1.2, so a site that requires TLS 1.3 will
+The browser is Tiglio's own code; encryption is done by BearSSL, PNG, JPEG and GIF
+images are decoded by stb_image, and JavaScript runs on QuickJS-ng (with maths from musl).
+It shows text, links, images and much of a page's style, in up to 4 tabs, and it fills
+and sends forms and keeps cookies in memory until the computer is switched off.
+
+Page scripts run with a basic DOM (`document`, elements, events, timers, `localStorage`
+in memory): simple sites and libraries like jQuery work. Not yet there: `fetch` and
+`XMLHttpRequest`, modules (`type="module"`), canvas, SVG and WebP. The font only covers
+Western European letters. Big web apps (YouTube, Gmail, Google search) still do not work,
+and sites behind a browser check such as Cloudflare's will not open. In the terminal,
+`js CODE` runs JavaScript and `jslog` shows the pages' console. It speaks TLS 1.2, so a site that requires TLS 1.3 will
 not open. A page with a bad certificate is not opened. Images load one at a time.
 
 Searches go to [DuckDuckGo](https://duckduckgo.com), which sees what you search under its
