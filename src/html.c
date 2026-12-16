@@ -385,6 +385,61 @@ static int record_attrs(const char *tag, const char *end)
     return pool_str(buf, o - 1);
 }
 
+/* Un campo di un modulo: <input>, <button>, <textarea>, <select>. */
+static void add_field(int n, int tg, const char *tag, const char *end)
+{
+    Field *f;
+    char type[16], v[8];
+    if (D->field_count >= MAX_FIELDS) return;
+    f = &D->fields[D->field_count];
+    memset(f, 0, sizeof(*f));
+    f->form = N[n].form;
+    attribute(tag, end, "name", f->name, sizeof(f->name));
+    type[0] = 0;
+    attribute(tag, end, "type", type, sizeof(type));
+    f->disabled = (u8)attribute(tag, end, "disabled", v, sizeof(v));
+    if (tg == T_INPUT) {
+        f->kind = starts(type, "hidden") ? FK_HIDDEN : starts(type, "password") ? FK_PASSWORD :
+                  starts(type, "checkbox") ? FK_CHECK : starts(type, "radio") ? FK_RADIO :
+                  starts(type, "submit") || starts(type, "image") ? FK_SUBMIT :
+                  starts(type, "button") || starts(type, "reset") ? FK_BUTTON : starts(type, "file") ? FK_FILE : FK_TEXT;
+        if (!attribute(tag, end, "value", f->value, sizeof(f->value)) && (f->kind == FK_CHECK || f->kind == FK_RADIO))
+            str_copy(f->value, "on", 4);
+        f->checked = (u8)attribute(tag, end, "checked", v, sizeof(v));
+    } else if (tg == T_BUTTON) {
+        f->kind = starts(type, "button") || starts(type, "reset") ? FK_BUTTON : FK_SUBMIT;
+        attribute(tag, end, "value", f->value, sizeof(f->value));
+    } else f->kind = tg == T_TEXTAREA ? FK_AREA : FK_SELECT;
+    N[n].field = (short)++D->field_count;
+    if (f->kind != FK_HIDDEN && f->kind != FK_SELECT) N[n].link = (u16)(FIELD_LINK + D->field_count - 1);
+}
+
+/* <option>: il <select> mostra solo quella scelta (selected, o la prima). */
+static void add_option(int n, int parent, const char *tag, const char *end)
+{
+    int s = parent, k;
+    char v[8];
+    Field *f;
+    for (k = 0; k < 3 && s > 1 && N[s].tag != T_SELECT; k++) s = N[s].parent;     /* anche dentro <optgroup> */
+    if (s <= 1 || N[s].tag != T_SELECT || !N[s].field) return;
+    f = &D->fields[N[s].field - 1];
+    if (f->opt && !attribute(tag, end, "selected", v, sizeof(v))) {
+        N[n].st.display = D_NONE;
+        N[n].pad |= 1;
+        return;
+    }
+    if (f->opt) { N[f->opt].st.display = D_NONE; N[f->opt].pad |= 1; }
+    f->opt = n;
+    if (!attribute(tag, end, "value", f->value, sizeof(f->value))) {      /* senza value: il testo dell'opzione */
+        const char *q = *end ? end + 1 : end;
+        int i = 0;
+        while (*q == ' ' || *q == '\n' || *q == '\r' || *q == '\t') q++;
+        while (*q && *q != '<' && i < (int)sizeof(f->value) - 1) f->value[i++] = *q++;
+        while (i && (f->value[i - 1] == ' ' || f->value[i - 1] == '\n' || f->value[i - 1] == '\r')) i--;
+        f->value[i] = 0;
+    }
+}
+
 static void open_element(const char *tag, const char *end, const char *base, int closing_slash)
 {
     char name[16], cls[1400], id[48], style[420], value[URL_MAX];
@@ -482,6 +537,18 @@ static void open_element(const char *tag, const char *end, const char *base, int
         if ((N[n].wattr && N[n].wattr < 24) || (N[n].hattr && N[n].hattr < 24)) N[n].st.display = D_NONE;     /* puntini e contatori */
     }
     if ((tg == T_TD || tg == T_TH) && attribute(tag, end, "colspan", value, 8)) N[n].span = (short)number(value);
+
+    /* moduli: ogni elemento sa in quale <form> sta */
+    N[n].form = N[parent].form;
+    if (ieq(name, nl, "form") && D->form_count < MAX_FORMS) {
+        Form *f = &D->forms[D->form_count];
+        if (attribute(tag, end, "action", value, URL_MAX) && value[0] && !starts(value, "javascript:")) url_absolute(f->action, base, value);
+        else str_copy(f->action, base, URL_MAX);
+        f->post = (u8)(attribute(tag, end, "method", value, 8) && lower(value[0]) == 'p');
+        N[n].form = (short)++D->form_count;
+    }
+    if (tg == T_INPUT || tg == T_BUTTON || tg == T_TEXTAREA || tg == T_SELECT) add_field(n, tg, tag, end);
+    if (ieq(name, nl, "option")) add_option(n, parent, tag, end);
     if (tg == T_INPUT) {
         char type[16];
         attribute(tag, end, "type", type, sizeof(type));
@@ -603,6 +670,8 @@ static void build_dom(const char *html, const char *base)
                     while (s < q) P[at + o++] = decode(&s);
                     P[at + o] = 0;
                     plen += o + 1;
+                    if (N[stk[sp - 1]].tag == T_TEXTAREA && N[stk[sp - 1]].field)     /* testo iniziale = valore */
+                        str_copy(D->fields[N[stk[sp - 1]].field - 1].value, P + at, 256);
                     if (o) {
                         int t = new_node(stk[sp - 1], K_TEXT);
                         if (t) { N[t].text = at; N[t].tlen = o; }

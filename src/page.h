@@ -27,6 +27,19 @@ typedef struct {
     int text;                   /* posizione del testo in Doc.text */
 } Item;
 
+/* Moduli: caselle di testo, scelte e pulsanti che si inviano al sito. */
+#define MAX_FORMS  24
+#define MAX_FIELDS 160
+#define FIELD_LINK 0x4000       /* link da qui in su: campo di un modulo (link - FIELD_LINK) */
+enum { FK_TEXT, FK_PASSWORD, FK_HIDDEN, FK_CHECK, FK_RADIO, FK_SUBMIT, FK_BUTTON, FK_SELECT, FK_AREA, FK_FILE };
+typedef struct { char action[URL_MAX]; u8 post; } Form;
+typedef struct {
+    short form;                 /* 1.. numero del modulo, 0 fuori da ogni modulo */
+    u8 kind, checked, disabled, edited;
+    int opt;                    /* <select>: nodo dell'opzione mostrata */
+    char name[64], value[256];
+} Field;
+
 typedef struct {
     Item *items;
     int count;
@@ -40,6 +53,10 @@ typedef struct {
     u32 page_bg;
     char title[64];
     void *dom;
+    Form forms[MAX_FORMS];
+    int form_count;
+    Field fields[MAX_FIELDS];
+    int field_count;
 } Doc;
 
 extern int view_w, view_h;              /* finestra, per le unita' vw e vh */

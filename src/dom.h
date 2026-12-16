@@ -40,6 +40,7 @@ typedef struct {
     u8 kind, tag, ncls, pad;
     u16 link;
     short img, span;
+    short form, field;                  /* modulo in cui sta (da 1), campo (da 1) */
     u32 tagh, idh, cls[24];
     int text, tlen;
     short wattr, hattr;

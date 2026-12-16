@@ -259,6 +259,7 @@ void web_receive(u32 from, const u8 *segment, int len);
 void web_poll(void);
 void web_open(const char *text);
 void web_key(int type, char c);
+int  web_tab_key(void);
 void web_draw(int x, int y, int w, int h);      /* finestra intera */
 void web_click(int code, int mx);
 void web_scroll(int lines);
@@ -298,6 +299,7 @@ int  paging_identity(u64 phys);             /* rende raggiungibili registri sopr
 
 /* --- servizi per le app --- */
 void app_clipboard(const char *text, int len);
+const char *clipboard_text(void);
 int  app_music_read(const char *name, u8 *out, int max);
 int  app_music_write(const char *name, const u8 *data, int len);
 int  app_music_name(int index, char *out);

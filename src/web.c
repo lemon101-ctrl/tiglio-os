@@ -42,11 +42,11 @@ static int state;
 static u32 peer, snd_seq, rcv_next;
 static u16 port = 40000;
 static u64 last_activity, retry_at;
-static char request[1100];
+static char request[10240];
 static int request_len, request_done;
 static int secure;
 static u16 remote = 80;
-static char out[6144];
+static char out[12288];
 static int out_len, out_acked, out_sent;
 static u32 out_base;
 static char tls_message[64];
@@ -61,6 +61,128 @@ static void append(char *dst, const char *src, int max)
 
 static void request_url_load(const char *url);
 static void finish(void);
+
+/* ---------- cookie ----------
+   Restano solo in memoria e spariscono allo spegnimento. Si accettano e si mandano
+   solo per le pagine aperte, mai per fogli o immagini di altri siti (niente tracciamento). */
+#define MAX_COOKIES 120
+typedef struct { char domain[64], path[64], name[64], value[420]; u8 used, secure, host_only; } Cookie;
+static Cookie jar[MAX_COOKIES];
+static int jar_next;
+static char post_body[4096];
+static int post_len;
+
+static char lc(char c) { return c >= 'A' && c <= 'Z' ? (char)(c + 32) : c; }
+
+static int year_now(void)
+{
+    int y, b;
+    __outbyte(0x70, 9); y = __inbyte(0x71);
+    __outbyte(0x70, 0x0B); b = __inbyte(0x71);
+    if (!(b & 4)) y = (y & 15) + (y >> 4) * 10;
+    return 2000 + y;
+}
+
+static int domain_match(const char *h, const char *d)
+{
+    int hl = str_len(h), dl = str_len(d);
+    if (hl == dl) return url_starts(h, d);
+    return hl > dl && h[hl - dl - 1] == '.' && url_starts(h + hl - dl, d);
+}
+
+static int path_match(const char *p, const char *cp)
+{
+    int n = str_len(cp);
+    if (!url_starts(p, cp) && !str_eq(cp, "/")) return 0;
+    return cp[n - 1] == '/' || p[n] == 0 || p[n] == '/' || p[n] == '?' || str_eq(cp, "/");
+}
+
+/* Set-Cookie: nome=valore; Domain=...; Path=...; Max-Age=...; Expires=...; Secure */
+static void cookie_set(const char *s)
+{
+    Cookie c;
+    int i, k, gone = 0;
+    memset(&c, 0, sizeof(c));
+    while (*s == ' ') s++;
+    for (k = 0; *s && *s != '=' && *s != ';' && *s != '\r' && k < 63; ) c.name[k++] = *s++;
+    while (k && c.name[k - 1] == ' ') k--;
+    c.name[k] = 0;
+    if (*s != '=' || !k) return;
+    s++;
+    for (k = 0; *s && *s != ';' && *s != '\r' && *s != '\n'; s++) {
+        if (k >= (int)sizeof(c.value) - 1) return;          /* troppo lungo: meglio non tenerlo a meta' */
+        c.value[k++] = *s;
+    }
+    c.value[k] = 0;
+    while (*s == ';') {
+        char an[16], av[96];
+        int a = 0, v = 0;
+        for (s++; *s == ' '; s++) ;
+        while (*s && *s != '=' && *s != ';' && *s != '\r' && *s != '\n') { if (a < 15) an[a++] = lc(*s); s++; }
+        while (a && an[a - 1] == ' ') a--;
+        an[a] = 0;
+        if (*s == '=') for (s++; *s && *s != ';' && *s != '\r' && *s != '\n'; s++) if (v < 95) av[v++] = *s;
+        av[v] = 0;
+        if (str_eq(an, "domain") && av[0]) {
+            const char *d = av[0] == '.' ? av + 1 : av;
+            if (!domain_match(host, d)) return;               /* un sito non mette cookie ad altri */
+            str_copy(c.domain, d, sizeof(c.domain));
+        } else if (str_eq(an, "path") && av[0] == '/') str_copy(c.path, av, sizeof(c.path));
+        else if (str_eq(an, "max-age")) { if (av[0] == '-' || av[0] == '0') gone = 1; }
+        else if (str_eq(an, "expires")) {
+            for (i = 0; av[i]; i++)
+                if (av[i] >= '0' && av[i] <= '9' && av[i + 1] >= '0' && av[i + 2] >= '0' && av[i + 3] >= '0' &&
+                    av[i + 1] <= '9' && av[i + 2] <= '9' && av[i + 3] <= '9' && (av[i + 4] < '0' || av[i + 4] > '9')) {
+                    int y = (av[i] - '0') * 1000 + (av[i + 1] - '0') * 100 + (av[i + 2] - '0') * 10 + av[i + 3] - '0';
+                    if (y < year_now()) gone = 1;
+                    break;
+                }
+        } else if (str_eq(an, "secure")) c.secure = 1;
+    }
+    if (!c.domain[0]) { str_copy(c.domain, host, sizeof(c.domain)); c.host_only = 1; }
+    if (!c.path[0]) {                                         /* la cartella della pagina */
+        int last = 0;
+        for (i = 0; path[i] && path[i] != '?'; i++) if (path[i] == '/') last = i;
+        str_copy(c.path, "/", sizeof(c.path));
+        if (last > 0 && last < (int)sizeof(c.path)) { memcpy(c.path, path, last); c.path[last] = 0; }
+    }
+    c.used = 1;
+    for (i = 0; i < MAX_COOKIES; i++)
+        if (jar[i].used && str_eq(jar[i].name, c.name) && str_eq(jar[i].domain, c.domain) && str_eq(jar[i].path, c.path)) {
+            if (gone) jar[i].used = 0; else jar[i] = c;
+            return;
+        }
+    if (gone) return;
+    for (i = 0; i < MAX_COOKIES && jar[i].used; i++) ;
+    if (i == MAX_COOKIES) { i = jar_next; jar_next = (jar_next + 1) % MAX_COOKIES; }
+    jar[i] = c;
+}
+
+static void cookie_header(char *to, int max)
+{
+    int i;
+    to[0] = 0;
+    for (i = 0; i < MAX_COOKIES; i++) {
+        Cookie *c = &jar[i];
+        if (!c->used || (c->secure && !secure)) continue;
+        if (c->host_only ? !(str_len(host) == str_len(c->domain) && url_starts(host, c->domain)) : !domain_match(host, c->domain)) continue;
+        if (!path_match(path, c->path)) continue;
+        if (str_len(to) + str_len(c->name) + str_len(c->value) + 3 >= max) break;
+        if (to[0]) append(to, "; ", max);
+        append(to, c->name, max);
+        append(to, "=", max);
+        append(to, c->value, max);
+    }
+}
+
+int web_cookie_count(void)
+{
+    int i, n = 0;
+    for (i = 0; i < MAX_COOKIES; i++) n += jar[i].used;
+    return n;
+}
+
+void web_cookies_clear(void) { memset(jar, 0, sizeof(jar)); }
 
 static void fail(const char *why)
 {
@@ -325,6 +447,9 @@ static void finish(void)
     for (p = page; *p && *p != ' '; p++) ;
     for (i = 1; i <= 3 && p[i] >= '0' && p[i] <= '9'; i++) code = code * 10 + p[i] - '0';
     body[2] = 0;
+    if (was == GET_PAGE || was == GET_FILE)
+        for (p = page; *p; p++)
+            if ((p == page || p[-1] == '\n') && starts(p, "set-cookie:")) cookie_set(p + 11);
     body += 4;
     n = page_len - (int)(body - page);
     {                                           /* alcuni server mandano a pezzi anche a HTTP/1.0 */
@@ -415,11 +540,30 @@ static void request_url_load(const char *url)
     for (n = 0; path[n]; n++) if (path[n] == '#') path[n] = 0;
 
     request[0] = 0;
-    append(request, "GET ", sizeof(request));
+    append(request, post_len ? "POST " : "GET ", sizeof(request));
     append(request, path, sizeof(request));
     append(request, " HTTP/1.0\r\nHost: ", sizeof(request));
     append(request, host, sizeof(request));
-    append(request, "\r\nUser-Agent: TiglioOS/0.12 (hobby OS)\r\nAccept: text/html,image/png,image/jpeg,*/*\r\nConnection: close\r\n\r\n", sizeof(request));
+    append(request, "\r\nUser-Agent: TiglioOS/0.12 (hobby OS)\r\nAccept: text/html,image/png,image/jpeg,*/*\r\n", sizeof(request));
+    if (job == GET_PAGE || job == GET_FILE) {
+        static char cookies[4096];
+        cookie_header(cookies, sizeof(cookies));
+        if (cookies[0]) {
+            append(request, "Cookie: ", sizeof(request));
+            append(request, cookies, sizeof(request));
+            append(request, "\r\n", sizeof(request));
+        }
+    }
+    if (post_len) {
+        char num[16];
+        str_num(num, post_len, 1);
+        append(request, "Content-Type: application/x-www-form-urlencoded\r\nContent-Length: ", sizeof(request));
+        append(request, num, sizeof(request));
+        append(request, "\r\n", sizeof(request));
+    }
+    append(request, "Connection: close\r\n\r\n", sizeof(request));
+    if (post_len) append(request, post_body, sizeof(request));
+    post_len = 0;                                   /* un reindirizzamento dopo l'invio si apre con GET */
     request_len = str_len(request);
     page_len = 0;
 
@@ -443,8 +587,11 @@ static void cancel(void)
     html = 0;
 }
 
+static int focus = -1;                          /* campo del modulo in cui si scrive, -1 la barra */
+
 static void load(const char *url)
 {
+    focus = -1;
     cancel();
     job_tab = tab;
     doc_clear(&tab->doc);                       /* mai il testo vecchio sotto un indirizzo nuovo */
@@ -543,6 +690,7 @@ int web_loading(void) { return state != IDLE; }
 
 static void select_tab(int i)
 {
+    focus = -1;
     if (i == tab_now) return;
     if (job != GET_FILE) cancel();
     tab_now = i;
@@ -595,7 +743,139 @@ static void unwrap(char *url)
     if (starts(real, "http")) str_copy(url, real, URL_MAX);
 }
 
-enum { W_TAB = 20, W_CLOSE = 30, W_NEW = 40, W_BACK, W_RELOAD, W_SITE = 50, W_LINK = 100 };
+enum { W_TAB = 20, W_CLOSE = 30, W_NEW = 40, W_BACK, W_RELOAD, W_BAR, W_SITE = 50, W_LINK = 100 };
+
+/* ---------- moduli ---------- */
+
+static int text_kind(const Field *f) { return f->kind == FK_TEXT || f->kind == FK_PASSWORD || f->kind == FK_AREA; }
+
+/* nome=valore come application/x-www-form-urlencoded; i caratteri accentati vanno in UTF-8 */
+static int form_pair(char *to, int n, int max, const char *name, const char *value)
+{
+    static const char hex[] = "0123456789ABCDEF";
+    const char *parts[2];
+    int k;
+    parts[0] = name;
+    parts[1] = value;
+    if (n && n < max - 1) to[n++] = '&';
+    for (k = 0; k < 2; k++) {
+        const unsigned char *s = (const unsigned char *)parts[k];
+        if (k && n < max - 1) to[n++] = '=';
+        for (; *s && n < max - 7; s++) {
+            unsigned c = *s;
+            if ((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '-' || c == '_' || c == '.' || c == '*')
+                to[n++] = (char)c;
+            else if (c == ' ') to[n++] = '+';
+            else if (c == '\n') { to[n++] = '%'; to[n++] = '0'; to[n++] = 'D'; to[n++] = '%'; to[n++] = '0'; to[n++] = 'A'; }
+            else if (c >= 0x80) {
+                unsigned a = 0xC0 | (c >> 6), b = 0x80 | (c & 63);
+                to[n++] = '%'; to[n++] = hex[a >> 4]; to[n++] = hex[a & 15];
+                to[n++] = '%'; to[n++] = hex[b >> 4]; to[n++] = hex[b & 15];
+            } else { to[n++] = '%'; to[n++] = hex[c >> 4]; to[n++] = hex[c & 15]; }
+        }
+    }
+    to[n] = 0;
+    return n;
+}
+
+/* Invia il modulo: con GET i dati vanno nell'indirizzo, con POST nel corpo della richiesta. */
+static void submit(int form, int by)
+{
+    Doc *d = &tab->doc;
+    Form *fm;
+    char url[URL_MAX];
+    int i, n = 0;
+    if (form < 1 || form > d->form_count) {
+        tab->status = T("Questo pulsante funziona solo con JavaScript", "This button needs JavaScript");
+        return;
+    }
+    fm = &d->forms[form - 1];
+    if (by < 0)                                         /* Invio in una casella: vale il primo pulsante */
+        for (i = 0; i < d->field_count; i++)
+            if (d->fields[i].form == form && d->fields[i].kind == FK_SUBMIT) { by = i; break; }
+    post_body[0] = 0;
+    for (i = 0; i < d->field_count; i++) {
+        Field *f = &d->fields[i];
+        if (f->form != form || !f->name[0] || f->disabled || f->kind == FK_BUTTON || f->kind == FK_FILE) continue;
+        if (f->kind == FK_SUBMIT && i != by) continue;
+        if ((f->kind == FK_CHECK || f->kind == FK_RADIO) && !f->checked) continue;
+        n = form_pair(post_body, n, sizeof(post_body), f->name, f->value);
+    }
+    str_copy(url, fm->action, URL_MAX);
+    if (!fm->post) {
+        for (i = 0; url[i] && url[i] != '?' && url[i] != '#'; i++) ;
+        url[i] = 0;
+        append(url, "?", URL_MAX);
+        append(url, post_body, URL_MAX);
+    }
+    if (tab->current[0]) str_copy(tab->previous, tab->current, URL_MAX);
+    redirects = 0;
+    if (fm->post) post_len = n;                         /* la prossima richiesta porta i dati */
+    load(url);
+}
+
+static void field_click(int i)
+{
+    Doc *d = &tab->doc;
+    Field *f;
+    if (i < 0 || i >= d->field_count) return;
+    f = &d->fields[i];
+    focus = -1;
+    if (f->disabled) return;
+    if (text_kind(f)) { focus = i; f->edited = 1; }
+    else if (f->kind == FK_CHECK) f->checked = !f->checked;
+    else if (f->kind == FK_RADIO) {
+        int k;
+        for (k = 0; k < d->field_count; k++)
+            if (d->fields[k].kind == FK_RADIO && d->fields[k].form == f->form && str_eq(d->fields[k].name, f->name)) d->fields[k].checked = 0;
+        f->checked = 1;
+    } else if (f->kind == FK_SUBMIT) submit(f->form, i);
+    else if (f->kind == FK_BUTTON) tab->status = T("Questo pulsante funziona solo con JavaScript", "This button needs JavaScript");
+}
+
+/* Tab: il prossimo campo visibile, come nei browser; la pagina scorre fino a lui. */
+int web_tab_key(void)
+{
+    Doc *d = &tab->doc;
+    int k, i, j;
+    if (!tab->current[0] || !d->field_count || !d->items) return 0;
+    for (k = 1; k <= d->field_count; k++) {
+        Field *f;
+        i = (focus + k + d->field_count) % d->field_count;
+        if (focus < 0) i = k - 1;
+        f = &d->fields[i];
+        if (f->disabled || f->kind == FK_HIDDEN || f->kind == FK_SELECT || f->kind == FK_BUTTON || f->kind == FK_FILE) continue;
+        for (j = 0; j < d->count; j++)
+            if (d->items[j].link == FIELD_LINK + i && d->items[j].type != I_GROUP) break;
+        if (j == d->count) continue;                    /* nascosto dalla pagina */
+        focus = i;
+        if (text_kind(f)) f->edited = 1;
+        if (d->items[j].y < tab->top || d->items[j].y + d->items[j].h > tab->top + view_height)
+            tab->top = d->items[j].y - view_height / 3;
+        return 1;
+    }
+    return 0;
+}
+
+static void field_key(int type, char c)
+{
+    Field *f = &tab->doc.fields[focus];
+    int n = str_len(f->value);
+    if (type == EV_ESC) { focus = -1; return; }
+    if (!text_kind(f)) {                                /* casella, scelta o pulsante: Spazio o Invio */
+        if (type == EV_KEY && (c == ' ' || c == '\n')) { int i = focus; field_click(i); if (focus < 0 && f->kind != FK_SUBMIT) focus = i; }
+        return;
+    }
+    if (type == EV_PASTE) {
+        const char *clip = clipboard_text();
+        if (clip) { append(f->value, clip, sizeof(f->value)); }
+        return;
+    }
+    if (type != EV_KEY) return;
+    if (c == '\n' && f->kind != FK_AREA) { focus = -1; submit(f->form, -1); return; }
+    if (c == '\b') { if (n) f->value[n - 1] = 0; return; }
+    if (n < (int)sizeof(f->value) - 1 && ((u8)c >= ' ' || c == '\n')) { f->value[n] = c; f->value[n + 1] = 0; }
+}
 static const char *const site[4][2] = {
     {"Wikipedia", "https://en.wikipedia.org/wiki/Main_Page"}, {"DuckDuckGo", "https://html.duckduckgo.com/html/"},
     {"GNU", "https://www.gnu.org/"}, {"Example", "https://example.com/"}};
@@ -652,6 +932,17 @@ void web_scroll(int n)
 
 void web_key(int type, char c)
 {
+    if (focus >= 0 && focus < tab->doc.field_count && type != EV_F8 && type != EV_UP && type != EV_DOWN && type != EV_PGUP && type != EV_PGDN) {
+        field_key(type, c);
+        return;
+    }
+    if (type == EV_PASTE) {                             /* Ctrl+V nella barra */
+        const char *clip = clipboard_text();
+        int i;
+        for (i = 0; clip && clip[i] && clip[i] != '\n' && bar_len < URL_MAX - 1; i++) bar[bar_len++] = clip[i];
+        bar[bar_len] = 0;
+        return;
+    }
     if (type == EV_F8) select_tab((tab_now + 1) % tab_count);
     else if (type == EV_UP) web_scroll(-3);
     else if (type == EV_DOWN) web_scroll(3);
@@ -673,6 +964,9 @@ void web_key(int type, char c)
 void web_click(int code, int mx)
 {
     (void)mx;
+    if (code >= W_LINK + FIELD_LINK) { field_click(code - W_LINK - FIELD_LINK); return; }
+    focus = -1;
+    if (code == W_BAR) return;                          /* si torna a scrivere nella barra */
     if (code >= W_LINK) {
         char num[8];
         str_num(num, code - W_LINK, 1);
@@ -752,6 +1046,39 @@ static void draw_border(const Item *it, int x, int y)
     if (rt) gfx_rect(x + w - rt, y, rt, h, it->color2);
 }
 
+/* Valore di un campo sopra la sua casella: testo scritto, puntini della password, segno di spunta. */
+static u8 field_drawn[MAX_FIELDS];
+static void draw_field(Field *f, int fi, int x, int y, int w, int h, int left)
+{
+    field_drawn[fi] = 1;
+    if (fi == focus && !text_kind(f)) {                 /* anello di selezione intorno a caselle e pulsanti */
+        gfx_rect(x - 2, y - 2, w + 4, 2, 0x1a73e8); gfx_rect(x - 2, y + h, w + 4, 2, 0x1a73e8);
+        gfx_rect(x - 2, y - 2, 2, h + 4, 0x1a73e8); gfx_rect(x + w, y - 2, 2, h + 4, 0x1a73e8);
+    }
+    if (f->kind == FK_CHECK || f->kind == FK_RADIO) {
+        if (f->checked) gfx_round(x + 3, y + 3, w - 6, h - 6, f->kind == FK_RADIO ? (w - 6) / 2 : 2, 0x1a73e8, 255);
+        return;
+    }
+    if (!text_kind(f) || (!f->edited && fi != focus)) return;
+    {
+        char shown[256];
+        int i, n = 0, tx = x + left + 4, maxw = w - left - 10, lh = ui_height(F_BODY), ty = y + (h - lh) / 2, tw;
+        const char *s;
+        for (i = 0; f->value[i] && n < 255; i++) shown[n++] = f->kind == FK_PASSWORD ? '*' : f->value[i] == '\n' ? ' ' : f->value[i];
+        shown[n] = 0;
+        s = shown;
+        while (*s && ui_width(s, F_BODY) > maxw) s++;          /* si vede la fine di cio' che si scrive */
+        gfx_rect(x + left + 1, y + 2, w - left * 2 - 2 > 0 ? w - left * 2 - 2 : 1, h - 4 > 0 ? h - 4 : 1, 0xffffff);
+        ui_text(tx, ty, s, 0x1b1f24, F_BODY);
+        tw = ui_width(s, F_BODY);
+        if (fi == focus) {
+            gfx_rect(tx + tw + 1, ty + 2, 2, lh - 4, 0x1a73e8);
+            gfx_rect(x, y, w, 2, 0x1a73e8); gfx_rect(x, y + h - 2, w, 2, 0x1a73e8);
+            gfx_rect(x, y, 2, h, 0x1a73e8); gfx_rect(x + w - 2, y, 2, h, 0x1a73e8);
+        }
+    }
+}
+
 static void draw_document(int x, int py, int w, int bottom)
 {
     Doc *d = &tab->doc;
@@ -767,13 +1094,24 @@ static void draw_document(int x, int py, int w, int bottom)
     if (tab->top > d->height - view + 20) tab->top = d->height - view + 20;
     if (tab->top < 0) tab->top = 0;
     hl = 0;
+    memset(field_drawn, 0, sizeof(field_drawn));
     for (i = 0; i < d->count; i++) {
         const Item *it = &d->items[i];
-        int sy = py + it->y - tab->top, sx = x + it->x;
+        int sy = py + it->y - tab->top, sx = x + it->x, fi = it->link >= FIELD_LINK ? it->link - FIELD_LINK : -1;
+        Field *f = fi >= 0 && fi < d->field_count ? &d->fields[fi] : 0;
         if (it->type == I_GROUP) continue;
         if (sy > bottom || sy + it->h < py) continue;
-        if (it->type == I_RECT) draw_border(it, sx, sy);
-        else if (it->type == I_TEXT) {
+        if (it->type == I_RECT) {
+            draw_border(it, sx, sy);
+            if (f) {
+                link_flush();
+                ui_hit(sx, sy, it->w, it->h, W_LINK + it->link);
+                if (!field_drawn[fi]) draw_field(f, fi, sx, sy, it->w, it->h, it->bw[3]);
+            }
+        } else if (it->type == I_TEXT && f && text_kind(f) && (f->edited || fi == focus)) {
+            if (!field_drawn[fi]) draw_field(f, fi, sx - 4, sy, it->w + 8, it->h, 0);       /* casella senza bordo */
+            link_add(it->link, sx, sy, it->w, it->h);
+        } else if (it->type == I_TEXT) {
             const char *s = d->text + it->text;
             ui_text(sx, sy, s, it->color, it->font);
             if (it->link) {
@@ -832,7 +1170,8 @@ void web_draw(int x, int y, int w, int h)
     }
     ax = x + 96;
     aw = w - 116;
-    gfx_round(ax, y + 46, aw, 34, 17, 0xf1f3f4, 255);
+    gfx_round(ax, y + 46, aw, 34, 17, focus < 0 ? 0xf1f3f4 : 0xf8f9fa, 255);
+    ui_hit(ax, y + 46, aw, 34, W_BAR);
     gfx_glyph(tab->current[0] && !bar_len && starts(tab->current, "https:") ? G_LOCK : G_SEARCH, ax + 14, y + 55,
               tab->current[0] && !bar_len && starts(tab->current, "https:") ? 0x178a5e : 0x6b7280);
     if (bar_len) {

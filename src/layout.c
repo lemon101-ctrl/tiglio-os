@@ -1019,6 +1019,7 @@ static int layout_block(int n, int x, int y, int w, int ow, int *bgi_out)
         it->color3 = cur_under;
         it->radius = (u8)(st->radius > 255 ? 255 : st->radius);
         it->bw[0] = (u8)bt; it->bw[1] = (u8)br; it->bw[2] = (u8)bb; it->bw[3] = (u8)bl;
+        it->link = (u16)cur_link;
     }
     if (st->bg != NOCOLOR) cur_under = st->bg;
     inner_x = bx + bl + pl;
@@ -1063,6 +1064,10 @@ static int layout_block(int n, int x, int y, int w, int ow, int *bgi_out)
             flow_trail = 0;
             h = flow_children(n, inner_x, inner_y, cw);
             trail = flow_trail;
+        }
+        if (nd->tag == T_INPUT && st->height.k != 1) {        /* casella vuota: alta una riga, come nei browser */
+            int lh = lh_of(st, font_of(st));
+            if (h < lh) h = lh;
         }
     }
     total = bt + pt + h + pb + bb;

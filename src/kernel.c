@@ -339,6 +339,8 @@ int app_restore(const char *program, u8 *out, int max)
 
 /* ---------- servizi per le app ---------- */
 
+const char *clipboard_text(void) { return text_clip; }
+
 void app_clipboard(const char *text, int len)
 {
     if (len > FS_SIZE - 1) len = FS_SIZE - 1;
@@ -1109,6 +1111,7 @@ static void key_event(KeyEvent *e)
     if (e->type == EV_F7) { bring_front(WEB); return; }
     if (e->type == EV_F8 && top == WEB && win[WEB].open) { web_key(EV_F8, 0); return; }
     if (e->type == EV_TAB && top == CODE && win[CODE].open && code_suggesting()) { code_key(EV_TAB, 0); return; }
+    if (e->type == EV_TAB && top == WEB && win[WEB].open && !win[WEB].min && web_tab_key()) return;   /* campi dei moduli */
     if (e->type == EV_TAB) {
         int i;
         for (i = 0; i < APPS; i++)
