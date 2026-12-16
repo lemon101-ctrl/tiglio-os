@@ -47,6 +47,73 @@ typedef Status (*WatchdogFn)(u64, u64, u64, void *);
 static u8 map[64 * 1024];
 static BootInfo info;
 
+/* ---------- aggiornamento in attesa sul disco dati ----------
+   Se sul disco dati c'e' una versione piu' nuova, scaricata e controllata dal
+   sistema (update.c), la si carica al posto di questa. Prima si conta il
+   tentativo: se la versione nuova non riesce ad avviarsi tre volte, si resta
+   su questa. */
+typedef struct {
+    u32 media_id;
+    u8 removable, present, logical, read_only, write_caching;
+    u32 block_size, io_align;
+    u64 last_block;
+} BlockMedia;
+typedef struct BlockIo {
+    u64 revision;
+    BlockMedia *media;
+    Status (*reset)(struct BlockIo *, u8);
+    Status (*read)(struct BlockIo *, u32, u64, u64, void *);
+    Status (*write)(struct BlockIo *, u32, u64, u64, void *);
+    Status (*flush)(struct BlockIo *);
+} BlockIo;
+typedef Status (*LocateBufferFn)(u32, Guid *, void *, u64 *, void ***);
+typedef Status (*HandleProtocolFn)(void *, Guid *, void **);
+typedef Status (*AllocPoolFn)(u32, u64, void **);
+typedef Status (*LoadImageFn)(u8, void *, void *, void *, u64, void **);
+typedef Status (*StartImageFn)(void *, u64 *, u16 **);
+
+static int same(const u8 *a, const char *b, int n) { while (n--) if (*a++ != (u8)*b++) return 0; return 1; }
+
+
+static void try_update(void *image, SystemTable *st)
+{
+    Guid block_guid = {0x964e5b21, 0x6459, 0x11d2, {0x8e,0x39,0x00,0xa0,0xc9,0x69,0x72,0x3b}};
+    void **handles = 0, *loaded = 0;
+    u64 count = 0, i;
+    u8 *sector = 0, *data = 0;
+    if (((AllocPoolFn)st->boot->fn[5])(2, 4096, (void **)&sector) || !sector) return;
+    if (((LocateBufferFn)st->boot->fn[36])(2, &block_guid, 0, &count, &handles) || !handles) return;
+    for (i = 0; i < count; i++) {
+        BlockIo *b = 0;
+        UpdateHeader *h = (UpdateHeader *)sector;
+        u32 secs, k;
+        if (((HandleProtocolFn)st->boot->fn[16])(handles[i], &block_guid, (void **)&b) || !b || !b->media) continue;
+        if (b->media->logical || !b->media->present || b->media->block_size != 512 || b->media->last_block < UPD_LBA + 2) continue;
+        if (b->read(b, b->media->media_id, UPD_LBA, 512, sector) || !same(sector, "TIGUPD01", 8)) continue;   /* il disco dati */
+        if (h->state != 1 || (int)h->number <= TIGLIO_VERSION_NUM || h->attempts >= 3 || !h->size || h->size > UPD_MAX_SECS * 512) return;
+        secs = (h->size + 511) / 512;
+        if (b->media->last_block < UPD_LBA + secs) return;
+        h->attempts++;                                      /* il tentativo conta anche se si blocca */
+        if (b->media->read_only || b->write(b, b->media->media_id, UPD_LBA, 512, sector)) return;
+        if (b->flush) b->flush(b);
+        if (((AllocPoolFn)st->boot->fn[5])(2, (u64)secs * 512, (void **)&data) || !data) return;
+        for (k = 0; k < secs; k += 64) {                    /* 32 KB per volta */
+            u32 n = secs - k < 64 ? secs - k : 64;
+            if (b->read(b, b->media->media_id, UPD_LBA + 1 + k, (u64)n * 512, data + (u64)k * 512)) return;
+        }
+        if (data[0] != 'M' || data[1] != 'Z') return;
+        {
+            char sum[65];
+            int j;
+            sha256_hex(data, (int)h->size, sum);                /* uguale a quella scaricata e controllata */
+            for (j = 0; j < 64; j++) if (sum[j] != h->sha[j]) return;
+        }
+        if (((LoadImageFn)st->boot->fn[22])(0, image, 0, data, h->size, &loaded) || !loaded) return;
+        ((StartImageFn)st->boot->fn[23])(loaded, 0, 0);    /* non torna, se tutto va bene */
+        return;
+    }
+}
+
 Status efi_main(void *image, SystemTable *st)
 {
     Guid gop_guid = {0x9042a9de, 0x23dc, 0x4a38, {0x96,0xfb,0x7a,0xde,0xd0,0x80,0x51,0x6a}};
@@ -57,6 +124,7 @@ Status efi_main(void *image, SystemTable *st)
     int attempt;
 
     ((WatchdogFn)st->boot->fn[29])(0, 0, 0, 0);
+    try_update(image, st);
     if (((LocateFn)st->boot->fn[37])(&gop_guid, 0, (void **)&gop) || !gop)
         return 1;
 

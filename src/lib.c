@@ -3,7 +3,6 @@
 
 #pragma function(memset, memcpy, memmove, memcmp, strlen)
 
-File fs[FS_FILES];
 int lang_it = 0;
 
 void __movsb(unsigned char *, unsigned char const *, unsigned __int64);
@@ -46,28 +45,43 @@ void str_num(char *dst, u64 n, int min_digits)
     dst[i] = 0;
 }
 
-File *fs_find(const char *name)
+/* Orologio CMOS -> secondi dal 1/1/2000 (e ritorno). */
+static u8 cmos_reg(u8 reg) { __outbyte(0x70, reg); return __inbyte(0x71); }
+static const u16 month_days[12] = {0, 31, 59, 90, 120, 151, 181, 212, 243, 273, 304, 334};
+
+u32 clock_now(void)
 {
-    int i;
-    for (i = 0; i < FS_FILES; i++)
-        if (fs[i].used && str_eq(fs[i].name, name)) return &fs[i];
-    return 0;
+    int r[6], i, b, wait = 100000;
+    u32 days;
+    while (wait-- && (cmos_reg(0x0A) & 0x80)) ;
+    r[0] = cmos_reg(0); r[1] = cmos_reg(2); r[2] = cmos_reg(4) & 0x7F;
+    r[3] = cmos_reg(7); r[4] = cmos_reg(8); r[5] = cmos_reg(9);
+    b = cmos_reg(0x0B);
+    if (!(b & 4)) for (i = 0; i < 6; i++) r[i] = (r[i] & 15) + (r[i] >> 4) * 10;
+    if (r[4] < 1 || r[4] > 12) return 0;
+    days = (u32)r[5] * 365 + ((u32)r[5] + 3) / 4 + month_days[r[4] - 1] + (u32)r[3] - 1;
+    if (r[4] > 2 && r[5] % 4 == 0) days++;
+    return days * 86400 + (u32)r[2] * 3600 + (u32)r[1] * 60 + (u32)r[0];
 }
 
-File *fs_create(const char *name)
+void clock_parts(u32 t, int *year, int *month, int *day, int *hour, int *minute)
 {
-    int i;
-    File *f = fs_find(name);
-    if (f) return f;
-    for (i = 0; i < FS_FILES; i++)
-        if (!fs[i].used) {
-            fs[i].used = 1;
-            fs[i].len = 0;
-            fs[i].data[0] = 0;
-            str_copy(fs[i].name, name, FS_NAME);
-            return &fs[i];
-        }
-    return 0;
+    u32 days = t / 86400, y = 0, m = 0;
+    *hour = (int)(t % 86400 / 3600);
+    *minute = (int)(t % 3600 / 60);
+    for (;;) {
+        u32 len = y % 4 == 0 ? 366 : 365;
+        if (days < len) break;
+        days -= len;
+        y++;
+    }
+    for (m = 11; m > 0; m--) {
+        u32 start = month_days[m] + (m > 1 && y % 4 == 0 ? 1 : 0);
+        if (days >= start) { days -= start; break; }
+    }
+    *year = 2000 + (int)y;
+    *month = (int)m + 1;
+    *day = (int)days + 1;
 }
 
 /* Servono a BearSSL. */

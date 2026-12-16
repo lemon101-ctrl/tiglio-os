@@ -21,7 +21,7 @@ python -I "$root\tools\stub2c.py" "$out\winstub.obj" "$root\src\winstub.h"
 if ($LASTEXITCODE) { throw 'Errore in stub2c.py' }
 
 $objs = @("$out\isr.obj", "$out\user.obj")
-foreach ($name in 'boot', 'hw', 'gfx', 'lib', 'disk', 'mem', 'paging', 'task', 'apps', 'store', 'audio', 'pe', 'defender', 'css', 'html', 'layout', 'pci', 'net', 'web', 'ws', 'tig', 'code', 'kernel') {
+foreach ($name in 'boot', 'hw', 'gfx', 'lib', 'disk', 'mem', 'paging', 'task', 'apps', 'store', 'audio', 'pe', 'defender', 'css', 'html', 'layout', 'pci', 'net', 'web', 'ws', 'tig', 'code', 'editor', 'splash', 'update', 'kernel') {
     & $cl /nologo /c /O2 /GS- /Gs1000000 /Zl /W3 "/Fo$out\$name.obj" "$root\src\$name.c"
     if ($LASTEXITCODE) { throw "Errore in $name.c" }
     $objs += "$out\$name.obj"
@@ -76,12 +76,12 @@ $objs += "$out\art.obj"
 if ($LASTEXITCODE) { throw 'Errore in img.c' }
 $objs += "$out\img.obj"
 
-# lezioni dell'app Codice (le soluzioni vengono controllate)
-python -I "$root\tools\lessons2c.py" "$root\lessons" "$out\lessons.c"
-if ($LASTEXITCODE) { throw 'Errore nelle lezioni' }
-& $cl /nologo /c /O2 /GS- /Zl /W3 "/I$root\src" "/Fo$out\lessons.obj" "$out\lessons.c"
-if ($LASTEXITCODE) { throw 'Errore in lessons.c' }
-$objs += "$out\lessons.obj"
+# manuale di Tiglio Code (docs/manual)
+python -I "$root\tools\manual2c.py" "$root\docs\manual" "$out\manual.c"
+if ($LASTEXITCODE) { throw 'Errore nel manuale' }
+& $cl /nologo /c /O2 /GS- /Zl /W3 "/I$root\src" "/Fo$out\manual.obj" "$out\manual.c"
+if ($LASTEXITCODE) { throw 'Errore in manual.c' }
+$objs += "$out\manual.obj"
 
 & "$bin\link.exe" /nologo /SUBSYSTEM:EFI_APPLICATION /ENTRY:efi_main /NODEFAULTLIB "/OUT:$out\BOOTX64.EFI" $objs
 if ($LASTEXITCODE) { throw 'Errore nel link' }

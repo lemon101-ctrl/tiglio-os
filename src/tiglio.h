@@ -49,8 +49,22 @@ int  ui_cp_width(u32 c, int font);
 int  ui_width_n(const char *s, int n, int font);
 extern const u32 *const icon_art[3];
 extern const u8 *const glyph_art, *const cursor_art[4];
+#define TIGLIO_VERSION "0.14"
 enum { F_SMALL, F_BODY, F_BOLD, F_TITLE, F_HERO, F_MONO, F_ITALIC, F_SERIF, F_SERIF_BIG };
-enum { G_CLOSE, G_BACK, G_FORWARD, G_RELOAD, G_LOCK, G_PLUS, G_SEARCH, G_TRASH };
+enum { G_CLOSE, G_BACK, G_FORWARD, G_RELOAD, G_LOCK, G_PLUS, G_SEARCH, G_TRASH, G_FOLDER, G_FILE, G_PLAY, G_UP,
+       G_PENCIL, G_BRUSH, G_ERASER, G_LINE, G_RECT, G_ELLIPSE, G_FILL, G_BOOK, G_SAVE, G_MINUS, G_SQUARE, G_STOP,
+       G_GEAR, G_CHECK, G_HOME };
+extern const u32 *const logo_art[2];       /* foglia di tiglio, 128 e 24 punti */
+void gfx_hgrad(int x, int y, int w, int h, int r, u32 left, u32 right, int a);
+void gfx_glow(int cx, int cy, int radius, u32 color, int strength);
+void gfx_logo(int x, int y, int size);
+void gfx_alpha(int a);                      /* trasparenza delle immagini disegnate dopo, 255 = piene */
+void splash_frame(int done, int total, const char *label);   /* accensione: un fotogramma per passo */
+void splash_play(int (*ready)(void));       /* accensione: l'animazione, finche' ready() o 4 secondi */
+void splash_goodbye(int restart);           /* spegnimento */
+void gfx_image_smooth(int x, int y, int w, int h, const u32 *argb, int sw, int sh);
+void ui_progress(int x, int y, int w, int h, int value, u32 track);   /* value 0-1000, -1 = in corso */
+int  ui_text_spaced(int x, int y, const char *s, u32 color, int font, int gap);
 void gfx_init(BootInfo *bi);
 void gfx_flip(void);
 void gfx_clip(int x, int y, int w, int h);
@@ -73,6 +87,7 @@ void ui_fit(int x, int y, const char *s, u32 color, int font, int max);
 int  ui_width(const char *s, int font);
 int  ui_char_width(char c, int font);
 int  ui_height(int font);
+int  ui_ascent(int font);
 void ui_hits_reset(void);
 void ui_hits_owner(int owner);
 void ui_hit(int x, int y, int w, int h, int code);
@@ -85,22 +100,77 @@ extern int screen_w, screen_h;
 enum { EV_NONE, EV_KEY, EV_F1, EV_F2, EV_F3, EV_F4, EV_F5, EV_F6, EV_TAB, EV_ESC,
        EV_COPY, EV_CUT, EV_PASTE,
        EV_F7, EV_UP, EV_DOWN, EV_F8,
-       EV_F9, EV_LEFT, EV_RIGHT, EV_PGUP, EV_PGDN, EV_F10, EV_F11 };
+       EV_F9, EV_LEFT, EV_RIGHT, EV_PGUP, EV_PGDN, EV_F10, EV_F11,
+       EV_HOME, EV_END, EV_DEL, EV_SAVE, EV_OPEN, EV_NEW, EV_SUGGEST, EV_FIND, EV_UNDO, EV_SELALL, EV_F12 };
+extern int key_shift;                   /* Maiuscolo tenuto premuto */
 typedef struct { int type; char ch; } KeyEvent;
 void interrupts_init(void);
 int  input_key(KeyEvent *out);
 extern volatile u64 ticks;              /* 100 al secondo */
 extern volatile int mouse_x, mouse_y, mouse_buttons, mouse_wheel;
 
-/* --- file system in RAM --- */
-#define FS_FILES 64
-#define FS_OLD_FILES 16          /* tabella dei dischi fino alla 0.7 */
-#define FS_NAME  24
-#define FS_SIZE  2048
-typedef struct { int used; char name[FS_NAME]; int len; char data[FS_SIZE]; } File;
+/* --- file system (disk.c): cartelle e file grandi su TFS2, 64 file da 2 KB sui dischi piccoli --- */
+#define FS_FILES 1024
+#define FS_NAME  96              /* percorso intero, es. "Documenti/lettera.txt" */
+#define FS_SIZE  2048            /* ogni file aperto ha almeno questo spazio (i vecchi comandi ci contano) */
+#define FS_MAX   (8 * 1024 * 1024)
+typedef struct {
+    int used; char name[FS_NAME]; int len; char *data; int cap;
+    u32 lba, secs, sum, mtime; u8 dir, loaded;
+} File;
 extern File fs[FS_FILES];
-File *fs_find(const char *name);
-File *fs_create(const char *name);
+extern int fs_v2;                /* 1 = cartelle e file grandi */
+File *fs_find(const char *name);         /* carica il contenuto; 0 se non c'e' */
+File *fs_create(const char *name);       /* crea anche le cartelle che mancano */
+int   fs_write(File *f, const void *data, int len);
+int   fs_save_file(const char *name, const void *data, int len);
+int   fs_mkdir(const char *name);
+int   fs_remove(const char *name);       /* una cartella con tutto dentro */
+int   fs_rename(const char *from, const char *to);
+int   fs_copy(const char *from, const char *to);
+int   fs_list(const char *dir, int *out, int max);   /* indici in fs[], cartelle prima */
+const char *fs_base(const char *path);
+u64   fs_used_bytes(void);
+u64   fs_total_bytes(void);
+u32   disk_sectors(void);
+u32   clock_now(void);                   /* secondi dal 1/1/2000, orologio del PC */
+void  clock_parts(u32 t, int *year, int *month, int *day, int *hour, int *minute);
+char  lower(char c);
+/* --- editor di testo (editor.c) --- */
+#define ED_UNDO 24
+typedef struct { char *text; int len, cur; } UndoStep;
+typedef struct Editor {
+    char path[FS_NAME];
+    char *buf; int len, cap;
+    int cur, anchor, drag_from, want_col;
+    int top, left, rows, cols, vis_cols, cw, lh, text_x, text_y, caret_x, caret_y;
+    int wrap, dirty, group, auto_indent;
+    int (*indent_after)(const char *line, int len);
+    u64 typed;
+    UndoStep undo[ED_UNDO]; int undo_count;
+} Editor;
+typedef struct {
+    u32 bg, ink, gutter_bg, number, number_on, sel, caret, line_bg;
+    int numbers, line_h;
+    void (*paint)(const char *line, int len, u32 *colors);   /* colori della sintassi */
+} EdStyle;
+void ed_init(Editor *e, int wrap);
+void ed_set_text(Editor *e, const char *text, int len);
+void remove_range_pub(Editor *e, int from, int to);
+int  ed_load(Editor *e, const char *path);
+int  ed_save(Editor *e, const char *path);
+int  ed_key(Editor *e, int type, char c);         /* 1 se il testo e' cambiato */
+void ed_insert(Editor *e, const char *s, int n);
+void ed_replace_word(Editor *e, int start, const char *s);
+int  ed_copy(Editor *e, char *out, int max);
+void ed_cut(Editor *e);
+int  ed_has_selection(Editor *e);
+void ed_click(Editor *e, int px, int py, int drag);
+void ed_scroll(Editor *e, int rows);
+void ed_draw(Editor *e, int x, int y, int w, int h, const EdStyle *st, int focused);
+void ed_line_col(Editor *e, int *line, int *col);
+int  ed_lines(Editor *e);
+int  ed_word_start(Editor *e);
 
 /* --- disco --- */
 enum { DISK_NONE, DISK_OK, DISK_FOREIGN, DISK_ERROR };
@@ -160,24 +230,49 @@ int  app_pixel(long long x, long long y);   /* colore 1-6, 0 fuori dallo schermo
 int  app_key(void);                         /* ultimo tasto premuto, 0 se nessuno */
 void app_show(void);                        /* mostra cio' che e' stato disegnato */
 
-/* --- app Codice (code.c) --- */
-typedef struct { int level; const char *title_it, *title_en, *text_it, *text_en, *code, *expect; } Lesson;
-extern const Lesson lessons[];
-extern const int lesson_count;
+/* --- Tiglio Code (code.c) e il suo manuale (manual.c, da docs/manual) --- */
+extern const char *const manual_text[2];    /* 0 inglese, 1 italiano: Markdown */
 void code_open(void);
+void code_open_path(const char *path);
 int  code_suggesting(void);
-void code_key(int type, char c);
-void code_click(int code, int px, int py);
-void code_draw(int x, int y, const u8 *screen, const u32 *palette);
+int  code_key(int type, char c);            /* 0 se il tasto non serve all'app */
+int  code_click(int code, int mx, int my);  /* 1 se inizia una selezione col mouse */
+struct Editor *code_editor_ptr(void);
+void code_draw(int x, int y, int w, int h, const u8 *screen, const u32 *palette);
 void code_message(const char *text);        /* cio' che scrive il programma */
 void code_finished(void);
-int  lesson_run(const char *source);        /* 1 se compilato e avviato */
-void lesson_stop(void);
-int  lesson_running(void);
+void code_tick(void);
+void code_manual_scroll(int d);                       /* salvataggio e controllo mentre si scrive */
+void code_commit(void);
+int  code_run_semi(const char *source);     /* 1 se compilato e avviato */
+void code_stop(void);
+int  code_running(void);
+void code_dialog(int save, const char *dir, const char *name, const char *ext, void (*done)(const char *path));
+void system_save(void);
+void run_path(const char *path);            /* esegue un .tig o .semi dal terminale */
 
 /* --- disco a settori e magazzino delle app (apps.c) --- */
 int disk_read(u32 lba, void *out);
 int disk_write(u32 lba, const void *in);
+int disk_write_fast(u32 lba, const void *in);
+int disk_flush(void);
+/* --- aggiornamenti automatici (update.c; il caricamento lo fa boot.c) --- */
+#define TIGLIO_VERSION_NUM 14                  /* 0.14 */
+#define UPD_LBA   16384u                       /* intestazione; l'immagine dal settore dopo */
+#define UPD_MAX_SECS 65535u                    /* 32 MB */
+typedef struct {
+    char magic[8];                             /* "TIGUPD01" */
+    u32 number, size, state, attempts;         /* state: 1 pronto, 2 installato, 3 scartato */
+    char version[16];
+    char sha[65];
+} UpdateHeader;
+extern int auto_update;
+void update_boot_check(void);
+void update_poll(void);
+void update_check_now(void);
+const char *update_state_text(void);
+int  update_progress(void);
+const char *update_status_line(void);
 #define APP_SLOTS 28
 #define APP_MAX   (256 * 1024 - 512)
 typedef struct { char name[20]; char version[8]; u32 len; } AppEntry;
@@ -206,6 +301,9 @@ int  store_find(const char *id);
 int  store_busy(void);
 void store_cancelled(void);
 void sha256_hex(const void *data, int len, char *out);
+void sha256_start(void);
+void sha256_add(const void *data, int len);
+void sha256_finish_hex(char *out);
 
 /* --- scaricamenti (web.c) e immagini (img.c) --- */
 typedef void (*FetchDone)(int ok, u8 *data, int len);
@@ -288,6 +386,8 @@ int  web_loading(void);
 
 /* --- formato .tig --- */
 int  tig_build(const char *source, char *out);      /* lunghezza, 0 se errore */
+extern int tig_quiet, tig_error_line;
+extern char tig_error[64];
 int  tig_run(const char *name, const char *data, int len);      /* attivita', -1 se errore */
 
 /* --- lingua --- */

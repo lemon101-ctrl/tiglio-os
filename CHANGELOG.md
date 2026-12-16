@@ -1,0 +1,101 @@
+# Tiglio OS changelog
+
+[Italiano](CHANGELOG.it.md) · [History with screenshots](docs/HISTORY.md)
+
+Every version since the first one, newest first.
+
+## 0.14 — December 16, 2026
+
+**Automatic updates**
+- Tiglio checks for a new version by itself (half a minute after start-up, then every 6 hours) by reading `update.txt` from the latest GitHub release.
+- It downloads the system in the background in 640 KB pieces and checks the SHA-256 of every piece and of the whole file. The top bar shows the percentage.
+- At the next restart the boot loader checks the hash again and starts the new version. If it fails to start three times, the old one stays.
+- Settings › System: "Automatic updates" (on/off) and "Check now". No data is sent: only public files are downloaded.
+
+**Cinematic boot**
+- New start-up screen: the linden leaf lights up in the dark, the letters of TIGLIO appear one by one, and the bar follows the real boot steps (memory, disk, network, audio…).
+- "Goodbye" or "Restarting…" when shutting down.
+- New logo: a linden leaf with its veins.
+
+**A real file system with folders**
+- TFS2: 1024 files, nested folders, names up to 95 characters, files up to 8 MB, modification date. Every save writes the new data first and the table last (copy-on-write), so an interruption doesn't damage anything.
+- Ready-made folders: Documents, Pictures, Music, Projects, Downloads, System (Documenti, Immagini, Musica, Progetti, Download, Sistema).
+- The data disk grows from 8 to 512 MB. Old disks are enlarged automatically and their files move into the right folders.
+- New terminal commands: `ls DIR`, `mkdir`, `mv`, `cp`, `open PATH`.
+
+**Tiglio-named apps with a new interface**
+- Every system app is now called Tiglio X: Tiglio Terminal, Tiglio Notes, Tiglio Paint, Tiglio Files, Tiglio Settings, Tiglio Web, Tiglio Code, Tiglio Store, Tiglio Info.
+- One Open/Save dialog shared by all the apps, with places, folders and file name.
+- **Tiglio Files**: sidebar, breadcrumbs, search, columns (name, type, size, modified), open, rename, copy, cut, paste, delete, new folder, disk usage.
+- **Tiglio Notes**: New, Open, Save, Save as; selection, undo, line numbers and word count; autosave.
+- **Tiglio Paint**: pencil, brush, eraser, line, rectangle, ellipse and fill; 16 colours, 4 sizes, undo; saves and opens images.
+- **Tiglio Info**: logo, version, memory, display, disk and network.
+- New top bar and dock; loading bars with a gradient and an animated shine.
+
+**Tiglio Code, a development environment**
+- The lessons in levels are gone. Tiglio Code is now an IDE like the real ones: project folders, tabs, syntax colours, completion (Ctrl+Space), errors underlined while you type, a Problems panel, program output and a 96×60 screen.
+- It works with Semi and JavaScript. F9 runs, Ctrl+S saves, and files also save by themselves.
+- Auto-indent, `fine` dedents to the right level by itself, Backspace removes one indent level.
+- A complete manual inside the app (F12), in Italian and English: 15 chapters on the language, errors, compilation and JavaScript, plus a quick reference.
+
+**Browser (between 0.13 and 0.14)**
+- JavaScript with QuickJS-ng, cookies and forms, fetch, XMLHttpRequest, JS modules, 2D canvas, WebSocket and Workers.
+- Pages adapt to every site and every window size: grid areas, media queries, attribute selectors, CSS variables, serif and italic fonts.
+- Fonts for every alphabet.
+
+## 0.13 — December 16, 2026
+- HD Audio driver with DMA, volume, test sound and notification sounds.
+- New app calls: audio, clipboard, songs and notifications.
+- Code app: syntax colours, Tab suggestions, auto-indent, help on commands.
+- Store: arrow-key navigation; Tiglio Music featured.
+
+## 0.12 — December 15, 2026
+- Windows with minimize, full screen and close; double-click on the title, F11 and F10.
+- Notifications with a bell, history and Do Not Disturb.
+- Tiglio menu: lock screen, restart, shut down.
+- Tiglio Defender: signatures, suspicious behaviour, damaged .tig files, real-time protection and full scan.
+- `get` command (also `curl` and `wget`) to download files.
+- x86-64 .exe to .tig converter with the basic Windows functions.
+- New Settings with sections, dark theme, accent colour, 12/24-hour clock and keyboard.
+
+## 0.11 — December 15, 2026
+- Online Store: apps download from GitHub and their hash is checked.
+- Kit for writing apps in C, and large programs.
+- Browser with a real layout engine (CSS cascade, flex, grid, tables, floats), images and styles, file downloads and a real progress bar.
+
+## 0.10 — December 14, 2026
+- Redesigned interface: anti-aliased graphics, dock, shadowed windows, welcome screen.
+- Code app with lessons in levels (replaced by the IDE in 0.14).
+- New Store and browser.
+
+## 0.9 — December 14, 2026
+- Browser tabs.
+- Tiglio Store with 12 apps.
+- Keyboard and timing for .tig programs.
+
+## 0.8 — December 14, 2026
+- Browser with search and HTTPS (BearSSL), highlighted headings and clickable links.
+- .tig compiler.
+- Guided first start, English and Italian.
+
+## 0.7 — December 14, 2026
+- Wired networking (Intel e1000), PCI device detection, `ping`.
+- Legal notes.
+
+## 0.6 — December 14, 2026
+- Desktop icons, file manager, settings, roadmap.
+
+## 0.5 — December 14, 2026
+- Semi language, file editor, Italian keyboard and in-OS guide.
+
+## 0.4 — December 14, 2026
+- User programs run in ring 3 with their own page tables.
+
+## 0.3 — December 14, 2026
+- Kernel memory allocator and preemptive multitasking.
+
+## 0.2 — December 14, 2026
+- Files are saved to an ATA data disk and survive a restart.
+
+## 0.1 — December 14, 2026
+- First bootable prototype: UEFI, x86-64, graphical screen, terminal, Notes, Paint, Info.

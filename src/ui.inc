@@ -17,6 +17,7 @@ enum { HIT_CLOSE = 1, HIT_APP = 100, HIT_DESK = 200, HIT_GET = 300, HIT_OPEN = 3
 
 static void open_installed(int slot);
 #include "shell.inc"
+#include "desk.inc"
 
 static int store_cat, store_scroll, store_follow = 1;
 
@@ -85,10 +86,10 @@ static const char *row_name(int row)
 
 static const char *row_text(int row)
 {
-    static const char *const it[8] = {"Comandi e programmi", "Scrivi i tuoi appunti", "Disegna a mano libera",
-        "Cos'\350 questo sistema", "I tuoi file", "Lingua, sfondo, puntatore", "Schede e ricerca", "Impara a programmare"};
-    static const char *const en[8] = {"Commands and programs", "Write your notes", "Free-hand drawing",
-        "About this system", "Your files", "Language, wallpaper, pointer", "Tabs and search", "Learn to program"};
+    static const char *const it[8] = {"Comandi, file e programmi", "Testi con apri e salva", "Disegna e salva immagini",
+        "Il tuo sistema", "Cartelle e file", "Aspetto, rete e sicurezza", "Siti, schede e ricerca", "Scrivi programmi con completamento"};
+    static const char *const en[8] = {"Commands, files and programs", "Texts with open and save", "Draw and save images",
+        "Your system", "Folders and files", "Look, network and security", "Sites, tabs and search", "Write programs with completion"};
     if (row < SYSTEM_APPS) return T(it[row], en[row]);
     return T(cat_apps[row - SYSTEM_APPS].desc_it, cat_apps[row - SYSTEM_APPS].desc_en);
 }
@@ -151,8 +152,8 @@ static void draw_store(Window *w, int x, int y)
             if (feat == CODE) gfx_icon(CODE, x + 24, top + 31, 0);
             else app_tile("music", x + 24, top + 31);
             ui_text(x + 100, top + 20, T("IN EVIDENZA", "FEATURED"), 0xc4b5fd, F_SMALL);
-            ui_text(x + 100, top + 40, feat == CODE ? T("Codice", "Code") : "Tiglio Music", 0xffffff, F_TITLE);
-            ui_fit(x + 100, top + 74, feat == CODE ? T("Impara a programmare, un livello alla volta.", "Learn to program, one level at a time.")
+            ui_text(x + 100, top + 40, feat == CODE ? "Tiglio Code" : "Tiglio Music", 0xffffff, F_TITLE);
+            ui_fit(x + 100, top + 74, feat == CODE ? T("Cartelle, completamento e un manuale completo.", "Folders, completion and a complete manual.")
                                                     : T("18 canzoni ufficiali e uno studio per comporre.", "18 official songs and a studio to make music."),
                    0xe9e5ff, F_BODY, bw - 250);
             ui_button(x + bw - 130, top + 42, 106, 34, installed(feat) ? T("Apri", "Open") : T("Ottieni", "Get"), 1,
@@ -177,8 +178,7 @@ static void draw_store(Window *w, int x, int y)
             char percent[8];
             str_num(percent, progress, 1);
             str_copy(percent + str_len(percent), "%", 2);
-            gfx_round(cx + 84, cy + 58, 200, 8, 4, RULE, 255);
-            gfx_round(cx + 84, cy + 58, 8 + progress * 192 / 100, 8, 4, ACCENT, 255);
+            ui_progress(cx + 84, cy + 58, 200, 8, progress * 10, RULE);
             ui_text(cx + 294, cy + 52, percent, MUTED, F_SMALL);
             continue;
         }
@@ -211,29 +211,39 @@ static void draw_store(Window *w, int x, int y)
 
 static void draw_header(int id, Window *w, int active)
 {
-    int dark = id == TERM || (dark_mode && id != WEB), cx = w->x + w->w - 34, i;
-    u32 face = id == TERM ? 0x1c2128 : id == WEB ? 0xe8eaed : dark_mode ? 0x2a2f36 : 0xfbfbfc;
+    int dark = id == TERM || id == CODE || (dark_mode && id != WEB), cx = w->x + w->w - 38, i;
+    u32 face = id == TERM ? 0x161a20 : id == CODE ? 0x181d23 : id == WEB ? 0xe8eaed : dark_mode ? 0x23272d : 0xf6f7f8;
 
     gfx_round(w->x, w->y, w->w, 2 * RADIUS + 4, RADIUS, face, 255);
     gfx_rect(w->x, w->y + RADIUS + 4, w->w, HEAD - RADIUS - 4, face);
     if (id != WEB) {
-        const char *title = id == NOTES ? editing : app_name(id);
-        u32 ink = active ? (dark ? 0xe6e8eb : 0x1b1f24) : 0x9ca3af;
-        ui_center(w->x, w->y + 10, w->w, title, ink, F_BOLD);
-        if (id < SCREEN) gfx_icon(id, w->x + 12, w->y + 8, 2);
+        const char *title = app_name(id);
+        u32 ink = active ? (dark ? 0xe6e8eb : 0x1b1f24) : (dark ? 0x6b7280 : 0x9ca3af);
+        int tw = ui_width(title, F_BOLD);
+        if (id == NOTES && note_init && note.path[0]) {
+            static char t[FS_NAME + 32];
+            str_copy(t, fs_base(note.path), FS_NAME);
+            str_copy(t + str_len(t), note.dirty ? " • " : " — ", 6);
+            str_copy(t + str_len(t), title, 32);
+            title = t;
+            tw = ui_width(title, F_BOLD);
+        }
+        if (id < SCREEN) {
+            gfx_icon(id, w->x + (w->w - tw) / 2 - 32, w->y + 8, 2);
+            ui_text(w->x + (w->w - tw) / 2, w->y + 10, title, ink, F_BOLD);
+        } else ui_center(w->x, w->y + 10, w->w, title, ink, F_BOLD);
     }
-    if (ui_hover(cx, w->y + 7, 26, 26)) {
-        gfx_round(cx, w->y + 7, 26, 26, 13, 0xe5484d, 255);
-        gfx_glyph(G_CLOSE, cx + 5, w->y + 12, 0xffffff);
-    } else {
-        gfx_round(cx, w->y + 7, 26, 26, 13, dark ? 0x2d333b : 0xe4e6e9, 255);
-        gfx_glyph(G_CLOSE, cx + 5, w->y + 12, dark ? 0xc9d1d9 : 0x4b5563);
+    if (id != WEB) gfx_rect(w->x, w->y + HEAD - 1, w->w, 1, dark ? 0x0c0f13 : RULE);
+    {   /* chiudi: rosso, piu' acceso sotto il mouse */
+        int hover = ui_hover(cx, w->y + 7, 26, 26);
+        gfx_round(cx, w->y + 7, 26, 26, 13, hover ? 0xe5484d : (dark ? 0x3a2326 : 0xfbe3e4), 255);
+        gfx_glyph(G_CLOSE, cx + 5, w->y + 12, hover ? 0xffffff : 0xe5484d);
+        ui_hit(cx, w->y + 7, 26, 26, HIT_CLOSE);
     }
-    ui_hit(cx, w->y + 7, 26, 26, HIT_CLOSE);
     for (i = 0; i < 2; i++) {                       /* ingrandisci e riduci */
         int bx = cx - 32 * (i + 1), by = w->y + 7, can = i == 1 || resizable(id);
         u32 ink = !can ? (dark ? 0x4b5563 : 0xc4c9d0) : dark ? 0xc9d1d9 : 0x4b5563;
-        gfx_round(bx, by, 26, 26, 13, can && ui_hover(bx, by, 26, 26) ? (dark ? 0x3a4048 : 0xd7dade) : (dark ? 0x2d333b : 0xe4e6e9), 255);
+        gfx_round(bx, by, 26, 26, 13, can && ui_hover(bx, by, 26, 26) ? (dark ? 0x3a4048 : 0xdfe2e6) : (dark ? 0x262c33 : 0xeceef0), 255);
         if (i == 0) {
             if (w->max) { gfx_rect(bx + 10, by + 7, 9, 1, ink); gfx_rect(bx + 18, by + 7, 1, 9, ink); }
             gfx_rect(bx + 7, by + 10, 9, 1, ink); gfx_rect(bx + 7, by + 18, 9, 1, ink);
@@ -247,11 +257,11 @@ static void draw_window(int id, int active)
 {
     Window *w = &win[id];
     int i, j, x = w->x, y = w->y;
-    u32 body = id == TERM ? 0x12151a : id == WEB || id == CODE || id == SCREEN ? 0xffffff : CARD;
+    u32 body = id == TERM ? 0x101318 : id == CODE ? 0x12161b : id == WEB || id == SCREEN ? 0xffffff : CARD;
 
     ui_hits_owner(id);
-    gfx_shadow(x, y + 8, w->w, w->h - 4, RADIUS, active ? 30 : 18, active ? 120 : 80);
-    gfx_round(x - 1, y - 1, w->w + 2, w->h + 2, RADIUS + 1, 0x000000, 50);
+    gfx_shadow(x, y + 10, w->w, w->h - 4, RADIUS, active ? 36 : 20, active ? 140 : 80);
+    gfx_round(x - 1, y - 1, w->w + 2, w->h + 2, RADIUS + 1, dark_mode || id == TERM || id == CODE ? 0x000000 : 0x1b1f24, active ? 60 : 40);
     gfx_round(x, y, w->w, w->h, RADIUS, body, 255);
     draw_header(id, w, active);
     y += HEAD;
@@ -271,57 +281,11 @@ static void draw_window(int id, int active)
             ui_text(x + w->w - 176, w->y + w->h - 32, kb, 0x4ade80, F_SMALL);
         }
     } else if (id == NOTES) {
-        File *f = fs_find(editing);
-        int cx = 0, cy = 0, first, total = 0, cw = ui_char_width('m', F_MONO);
-        for (i = 0; f && i < f->len; i++) {          /* conta le righe a schermo */
-            if (f->data[i] == '\n') { cx = 0; total++; continue; }
-            if (cx == 56) { cx = 0; total++; }
-            cx++;
-        }
-        first = total > 15 ? total - 15 : 0;         /* si vede sempre il fondo */
-        cx = 0;
-        for (i = 0; f && i < f->len; i++) {
-            if (f->data[i] == '\n') { cx = 0; cy++; continue; }
-            if (cx == 56) { cx = 0; cy++; }
-            if (cy >= first) ui_char(x + 22 + cx * cw, y + 14 + (cy - first) * 21, f->data[i], INK, F_MONO);
-            cx++;
-        }
-        if (active) gfx_rect(x + 22 + cx * cw, y + 14 + (cy - first) * 21, 2, 18, ACCENT);
+        draw_notes(w, x, y);
     } else if (id == PAINT) {
-        gfx_round(x + 11, y + 7, CW * CELL + 2, CH * CELL + 2, 4, RULE, 255);
-        gfx_rect(x + 12, y + 8, CW * CELL, CH * CELL, palette[0]);
-        for (j = 0; j < CH; j++)
-            for (i = 0; i < CW; i++)
-                if (canvas[j][i]) gfx_rect(x + 12 + i * CELL, y + 8 + j * CELL, CELL, CELL, palette[canvas[j][i]]);
-        for (i = 0; i < 6; i++) {
-            int bx = x + 16 + i * 40, by = y + CH * CELL + 18;
-            if (i == brush) gfx_round(bx - 4, by - 4, 36, 36, 18, ACCENT, 255);
-            gfx_round(bx - 1, by - 1, 30, 30, 15, 0xc9cdd3, 255);
-            gfx_round(bx, by, 28, 28, 14, palette[i], 255);
-            ui_hit(bx - 4, by - 4, 36, 36, HIT_BRUSH + i);
-        }
-        ui_text(x + 270, y + CH * CELL + 22, T("1-6 colore, C pulisce", "1-6 color, C clears"), MUTED, F_BODY);
+        draw_paint(w, x, y);
     } else if (id == FILES) {
-        File *f;
-        ui_text(x + 20, y + 8, T("Nome", "Name"), MUTED, F_SMALL);
-        ui_text(x + 420, y + 8, T("Dimensione", "Size"), MUTED, F_SMALL);
-        gfx_rect(x + 12, y + 30, w->w - 24, 1, RULE);
-        for (i = 0; i < 16 && (f = nth_file(first_row() + i)) != 0; i++) {
-            char num[32];
-            int ry = y + 34 + i * 24;
-            if (first_row() + i == selected) gfx_round(x + 10, ry, w->w - 20, 24, 8, 0xd9f2e6, 255);
-            else if (ui_hover(x + 10, ry, w->w - 20, 24)) gfx_round(x + 10, ry, w->w - 20, 24, 8, SOFT, 255);
-            gfx_icon(ends_with(f->name, ".tig") ? STORE : ends_with(f->name, ".semi") ? CODE : NOTES, x + 18, ry, 2);
-            ui_text(x + 52, ry + 2, f->name, INK, F_BODY);
-            str_num(num, f->len, 1);
-            str_copy(num + str_len(num), " byte", 6);
-            ui_text(x + 420, ry + 2, num, MUTED, F_BODY);
-            ui_hit(x + 10, ry, w->w - 20, 24, HIT_FILE + first_row() + i);
-        }
-        if (confirm_delete >= 0)
-            ui_text(x + 20, w->y + w->h - 76, T("Premi ancora Elimina per confermare", "Press Delete again to confirm"), 0xc53030, F_BOLD);
-        for (i = 0; i < 5; i++)
-            ui_button(x + 16 + i * 110, w->y + w->h - 48, 100, 32, file_button(i), i == 0 ? 0 : i == 4 ? 2 : 1, HIT_FBTN + i);
+        draw_files(w, x, y);
     } else if (id == SCREEN && prog_color) {
         gfx_copy(x, y, APP_W, APP_H, app_screen);
     } else if (id == SCREEN) {
@@ -329,7 +293,7 @@ static void draw_window(int id, int active)
             for (i = 0; i < CW; i++)
                 gfx_rect(x + 8 + i * CELL, y + j * CELL, CELL, CELL, palette[prog_front[j][i]]);
     } else if (id == CODE) {
-        code_draw(x, y, &prog_front[0][0], palette);
+        code_draw(x, y, w->w, w->h - HEAD, &prog_front[0][0], palette);
     } else if (id == STORE) {
         draw_store(w, x, y);
     } else if (id == WEB) {
@@ -337,13 +301,9 @@ static void draw_window(int id, int active)
     } else if (id == SETTINGS) {
         settings_draw(w, x, y);
     } else {
-        gfx_icon(STORE, x + 24, y + 20, 0);
-        ui_text(x + 96, y + 18, "Tiglio OS", INK, F_HERO);
-        ui_text(x + 98, y + 64, T("Versione 0.13", "Version 0.13"), MUTED, F_BODY);
-        ui_text(x + 24, y + 102, T("Un sistema operativo scritto da zero.", "An operating system written from scratch."), INK, F_BODY);
-        ui_text(x + 24, y + 126, T("Open source, licenza MIT.", "Open source, MIT license."), INK, F_BODY);
-        ui_text(x + 24, y + 150, T("Nessun account, nessuna raccolta di dati.", "No accounts, no data collection."), INK, F_BODY);
+        draw_about(w, x, y);
     }
+    if (dlg.open && dlg.owner == id) dlg_draw(w);
 }
 
 /* ---------- desktop, barra e dock ---------- */
@@ -354,64 +314,105 @@ static void draw_desktop(void)
     ui_hits_owner(DESK);
     if (!show_icons) return;
     for (n = 0; (item = desktop_item(n)) != -1; n++) {
-        int cx = 18 + n / 7 * 96, cy = TOPBAR + 14 + n % 7 * 94;
+        int cx = 18 + n / 6 * 96, cy = TOPBAR + 14 + n % 6 * 104;
         const AppEntry *e = item >= 1000 ? apps_entry(item - 1000) : 0;
         int k = e ? store_find(e->name) : -1;
-        const char *name = item == -2 ? "Store" : !e ? row_name(item) : k >= 0 ? T(cat_apps[k].name_it, cat_apps[k].name_en) : e->name;
-        if (ui_hover(cx, cy, 88, 86)) gfx_round(cx, cy, 88, 86, 14, 0xffffff, 38);
+        const char *name = item == -2 ? "Tiglio Store" : !e ? row_name(item) : k >= 0 ? T(cat_apps[k].name_it, cat_apps[k].name_en) : e->name;
+        if (ui_hover(cx, cy, 88, 98)) gfx_round(cx, cy, 88, 98, 14, 0xffffff, 38);
         gfx_shadow(cx + 18, cy + 8, 52, 52, 14, 10, 70);
         if (e) app_tile(e->name, cx + 16, cy + 4);
         else gfx_icon(item == -2 ? STORE : item, cx + 16, cy + 4, 0);
-        ui_center(cx + 1, cy + 63, 88, name, 0x000000, F_SMALL);
-        ui_center(cx, cy + 62, 88, name, 0xffffff, F_SMALL);
-        ui_hit(cx, cy, 88, 86, HIT_DESK + n);
+        if (ui_width(name, F_SMALL) > 86 && url_starts(name, "Tiglio ")) {     /* "Tiglio" sopra, il nome sotto */
+            ui_center(cx + 1, cy + 63, 88, "Tiglio", 0x000000, F_SMALL);
+            ui_center(cx, cy + 62, 88, "Tiglio", 0xdbe4ee, F_SMALL);
+            ui_center(cx + 1, cy + 79, 88, name + 7, 0x000000, F_SMALL);
+            ui_center(cx, cy + 78, 88, name + 7, 0xffffff, F_SMALL);
+        } else {
+            ui_center(cx + 1, cy + 63, 88, name, 0x000000, F_SMALL);
+            ui_center(cx, cy + 62, 88, name, 0xffffff, F_SMALL);
+        }
+        ui_hit(cx, cy, 88, 98, HIT_DESK + n);
     }
+}
+
+static void date_label(char *out)
+{
+    static const char *const it_d[7] = {"sab", "dom", "lun", "mar", "mer", "gio", "ven"};
+    static const char *const en_d[7] = {"Sat", "Sun", "Mon", "Tue", "Wed", "Thu", "Fri"};
+    static const char *const it_m[12] = {"gen", "feb", "mar", "apr", "mag", "giu", "lug", "ago", "set", "ott", "nov", "dic"};
+    static const char *const en_m[12] = {"Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"};
+    u32 now = clock_now();
+    int y, m, d, h, mi;
+    if (!now) { out[0] = 0; return; }
+    clock_parts(now, &y, &m, &d, &h, &mi);
+    str_copy(out, T(it_d[now / 86400 % 7], en_d[now / 86400 % 7]), 8);     /* il 1/1/2000 era sabato */
+    str_copy(out + str_len(out), " ", 2);
+    str_num(out + str_len(out), (u64)d, 1);
+    str_copy(out + str_len(out), " ", 2);
+    str_copy(out + str_len(out), T(it_m[m - 1], en_m[m - 1]), 8);
 }
 
 static void draw_bars(void)
 {
-    char t[8];
-    int i, count = 0, x, y = screen_h - 70, width, top = order[APPS - 1];
+    char t[8], date[24];
+    int i, count = 0, x, y = screen_h - 74, width, top = order[APPS - 1];
 
     ui_hits_owner(DESK);
-    gfx_round(0, 0, screen_w, TOPBAR, 0, 0x05080c, 130);
-    if (power_menu || ui_hover(4, 2, 100, 26)) gfx_round(4, 2, 100, 26, 9, 0xffffff, 40);
-    gfx_icon(STORE, 12, 3, 2);
-    x = 44 + ui_text(44, 5, "Tiglio", 0xffffff, F_BOLD);
-    ui_hit(4, 2, 100, 26, HIT_POWER);
-    if (win[top].open && !win[top].min) ui_text(x + 18, 5, app_name(top), 0xdbe4ee, F_BODY);
+    gfx_rect(0, 0, screen_w, TOPBAR, 0x05080c);
+    gfx_round(0, 0, screen_w, TOPBAR, 0, 0x05080c, 0);
+    gfx_rect(0, TOPBAR - 1, screen_w, 1, 0x1f2a2e);
+    if (power_menu || ui_hover(4, 2, 104, 26)) gfx_round(4, 2, 104, 26, 9, 0xffffff, 34);
+    gfx_logo(10, 3, 24);
+    x = 42 + ui_text(42, 5, "Tiglio", 0xffffff, F_BOLD);
+    ui_hit(4, 2, 104, 26, HIT_POWER);
+    if (win[top].open && !win[top].min) ui_text(x + 22, 5, app_name(top), 0xc9d4dd, F_BODY);
     clock_text(t);
+    date_label(date);
     x = screen_w - 16 - ui_width(t, F_BOLD);
     ui_text(x, 5, t, 0xffffff, F_BOLD);
-    x -= 34;
-    if (notice_panel || ui_hover(x - 6, 2, 28, 26)) gfx_round(x - 6, 2, 28, 26, 9, 0xffffff, 40);
+    if (date[0]) { x -= 10 + ui_width(date, F_BODY); ui_text(x, 5, date, 0xc9d4dd, F_BODY); }
+    x -= 36;
+    if (notice_panel || ui_hover(x - 6, 2, 28, 26)) gfx_round(x - 6, 2, 28, 26, 9, 0xffffff, 34);
     draw_bell(x, 6, 0xffffff);
     if (unread) gfx_round(x + 11, 4, 8, 8, 4, 0xef4444, 255);
     ui_hit(x - 6, 2, 28, 26, HIT_BELL);
-    x -= 34;
+    x -= 30;
     gfx_round(x, 11, 8, 8, 4, net_ip() ? 0x4ade80 : 0x9ca3af, 255);
-    x -= 8 + ui_width(net_ip() ? T("Online", "Online") : T("Senza rete", "Offline"), F_SMALL);
-    ui_text(x, 6, net_ip() ? "Online" : T("Senza rete", "Offline"), 0xdbe4ee, F_SMALL);
+    x -= 8 + ui_width(net_ip() ? "Online" : T("Senza rete", "Offline"), F_SMALL);
+    ui_text(x, 6, net_ip() ? "Online" : T("Senza rete", "Offline"), 0xc9d4dd, F_SMALL);
+    if (update_state_text()[0]) {                           /* aggiornamento in corso */
+        const char *u = update_state_text();
+        int uw = ui_width(u, F_SMALL) + 80;
+        x -= uw + 14;
+        gfx_round(x, 5, uw, 20, 10, 0xffffff, 26);
+        ui_text(x + 10, 6, u, 0xe8c872, F_SMALL);
+        ui_progress(x + uw - 60, 12, 50, 6, update_progress(), 0x2a3331);
+    }
 
+    /* dock di vetro */
     for (i = 0; i < ICONS; i++) if (!(removed & (1 << i))) count++;
-    width = count * 56 + 12;
+    width = count * 58 + 16;
     x = (screen_w - width) / 2;
-    gfx_round(x - 1, y - 1, width + 2, 64, 21, 0x000000, 45);
-    gfx_round(x, y, width, 62, 20, 0xffffff, 60);
-    x += 12;
+    gfx_shadow(x, y + 6, width, 66, 22, 22, 70);
+    gfx_round(x - 1, y - 1, width + 2, 68, 23, 0xffffff, 40);
+    gfx_round(x, y, width, 66, 22, 0x0b1417, 150);
+    gfx_round(x + 1, y + 1, width - 2, 32, 21, 0xffffff, 14);
+    x += 14;
     for (i = 0; i < ICONS; i++)
         if (!(removed & (1 << i))) {
-            int hover = ui_hover(x - 6, y, 56, 62);
-            gfx_icon(i, x, hover ? y + 4 : y + 8, 1);
-            if (win[i].open) gfx_round(x + (win[i].min ? 21 : 19), y + 55, win[i].min ? 3 : 6, 4, 2, 0xffffff, 255);
+            int hover = ui_hover(x - 7, y, 58, 66);
+            if (hover) gfx_glow(x + 22, y + 30, 36, 0xffffff, 40);
+            gfx_icon(i, x, hover ? y + 3 : y + 9, 1);
+            if (win[i].open) gfx_round(x + (win[i].min ? 20 : 17), y + 58, win[i].min ? 4 : 10, 4, 2, win[i].min ? 0x9ca3af : 0xffffff, 255);
             if (hover) {
                 const char *name = app_name(i);
-                int w = ui_width(name, F_SMALL) + 20;
-                gfx_round(x + 22 - w / 2, y - 34, w, 26, 9, 0x111318, 225);
-                ui_text(x + 32 - w / 2, y - 30, name, 0xffffff, F_SMALL);
+                int w = ui_width(name, F_SMALL) + 24;
+                gfx_shadow(x + 22 - w / 2, y - 38, w, 28, 10, 10, 60);
+                gfx_round(x + 22 - w / 2, y - 38, w, 28, 10, 0x111318, 235);
+                ui_text(x + 34 - w / 2, y - 33, name, 0xffffff, F_SMALL);
             }
-            ui_hit(x - 6, y, 56, 62, HIT_APP + i);
-            x += 56;
+            ui_hit(x - 7, y, 58, 66, HIT_APP + i);
+            x += 58;
         }
 }
 
@@ -428,7 +429,7 @@ static void draw_setup(void)
     ui_hits_owner(DESK);
     gfx_shadow(x, 114, 520, 580, 26, 40, 130);
     gfx_round(x, 100, 520, 580, 26, 0xffffff, 255);
-    gfx_icon(STORE, screen_w / 2 - 28, 128, 0);
+    gfx_logo(screen_w / 2 - 32, 120, 64);
     ui_center(x, 194, 520, T("Benvenuto in Tiglio OS", "Welcome to Tiglio OS"), INK, F_HERO);
     ui_center(x, 250, 520, title, MUTED, F_BODY);
     for (i = 0; i < n; i++) {
@@ -470,6 +471,8 @@ static void draw(void)
 
 /* ---------- mouse ---------- */
 
+static Editor *drag_editor;         /* selezione col mouse in corso */
+
 static void window_click(int id, int code)
 {
     Window *w = &win[id];
@@ -477,18 +480,23 @@ static void window_click(int id, int code)
     else if (code == HIT_MIN) minimize(id);
     else if (code == HIT_CLOSE) {
         if (id == SCREEN) stop_program();
-        if (id == CODE) lesson_stop();
+        if (id == CODE) { code_stop(); code_commit(); }
+        if (id == NOTES) note_commit();
         close_window(id);
+    } else if (dlg.open && dlg.owner == id) {
+        dlg_click(code);
     } else if (id == FILES) {
-        if (code >= HIT_FBTN) files_action(file_keys[code - HIT_FBTN]);
-        else if (code >= HIT_FILE) { selected = code - HIT_FILE; confirm_delete = -1; }
+        files_click(code);
     } else if (id == SETTINGS) {
         if (code >= HIT_ROW) settings_click(settings_section, code - HIT_ROW);
         else if (code >= HIT_SEC) settings_section = code - HIT_SEC;
+    } else if (id == NOTES) {
+        if (code == HIT_EDITOR) { note_ready(); ed_click(&note, mouse_x - note.text_x, mouse_y - note.text_y, 0); drag_editor = &note; }
+        else note_command(code);
     } else if (id == PAINT) {
-        if (code >= HIT_BRUSH) brush = code - HIT_BRUSH;
+        if (code != HIT_P_CANVAS) paint_command(code);
     } else if (id == CODE) {
-        code_click(code, mouse_x - w->x, mouse_y - w->y - HEAD);
+        if (code_click(code, mouse_x, mouse_y)) drag_editor = code_editor_ptr();
     } else if (id == WEB) {
         web_click(code, mouse_x);
     } else if (id == STORE) {
@@ -511,6 +519,11 @@ static void mouse_update(void)
         int top = order[APPS - 1];
         if (win[top].open && top == STORE) store_scroll += turn * 60;
         else if (win[top].open && top == WEB) web_scroll(turn * 3);
+        else if (win[top].open && dlg.open && dlg.owner == top) dlg.scroll += turn;
+        else if (win[top].open && top == NOTES) { note_ready(); ed_scroll(&note, turn * 3); }
+        else if (win[top].open && top == CODE && code_editor_ptr()) ed_scroll(code_editor_ptr(), turn * 3);
+        else if (win[top].open && top == CODE) code_manual_scroll(turn * 60);
+        else if (win[top].open && top == FILES) { fscroll += turn * 2; if (fscroll < 0) fscroll = 0; }
     }
     if (down && !was_down && locked) { locked = 0; was_down = down; return; }
     if (down && !was_down && !setup_step) {           /* barra in alto, notifiche e menu */
@@ -560,14 +573,13 @@ static void mouse_update(void)
             }
         }
     }
-    if (!down) drag = -1;
+    if (!down) { drag = -1; drag_editor = 0; }
+    if (drag_editor && down && was_down) { ed_click(drag_editor, mouse_x - drag_editor->text_x, mouse_y - drag_editor->text_y, 1); app_dirty = 1; }
+    if (order[APPS - 1] == PAINT && win[PAINT].open && !win[PAINT].min && !dlg.open && (down || was_down) && drag < 0) paint_mouse(down, was_down);
     if (drag >= 0) {
         win[drag].x = mouse_x - dx;
         win[drag].y = mouse_y - dy;
         if (win[drag].y < TOPBAR) win[drag].y = TOPBAR;
-    } else if (down && order[APPS - 1] == PAINT && win[PAINT].open) {
-        int x = mouse_x - win[PAINT].x - 12, y = mouse_y - win[PAINT].y - HEAD - 8;
-        if (x >= 0 && y >= 0 && x < CW * CELL && y < CH * CELL) canvas[y / CELL][x / CELL] = (u8)brush;
     }
     was_down = down;
 }

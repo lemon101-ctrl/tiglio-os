@@ -115,7 +115,7 @@ static void power_action(int i)
 
 /* ---------- finestre: ingrandisci e riduci ---------- */
 
-static int resizable(int id) { return id == WEB || id == STORE || id == FILES || id == NOTES || id == SETTINGS || id == TERM; }
+static int resizable(int id) { return id == WEB || id == STORE || id == FILES || id == NOTES || id == SETTINGS || id == TERM || id == CODE; }
 
 static void toggle_max(int id)
 {
@@ -274,9 +274,10 @@ static void defender_scan_all(void)
     char why[80], num[12];
     int i, checked = 0, found = 0, len;
     for (i = 0; i < FS_FILES; i++)
-        if (fs[i].used) {
+        if (fs[i].used && !fs[i].dir) {
+            File *f = fs_find(fs[i].name);
             checked++;
-            if (defender_check((const u8 *)fs[i].data, fs[i].len, why, sizeof(why))) { found++; notify(fs[i].name, why); }
+            if (f && defender_check((const u8 *)f->data, f->len, why, sizeof(why))) { found++; notify(f->name, why); }
         }
     for (i = 0; i < APP_SLOTS; i++) {
         const AppEntry *e = apps_entry(i);
@@ -345,15 +346,17 @@ static int settings_row(int s, int i, const char **label, const char **value)
             str_copy(text[1] + str_len(text[1]), " MB", 4);
             *label = "RAM"; *value = text[1];
             break;
-        case 5: *label = T("Versione", "Version"); *value = "Tiglio OS 0.13"; break;
+        case 5: *label = T("Versione", "Version"); *value = "Tiglio OS " TIGLIO_VERSION; break;
         case 6:
             str_num(text[2], audio_volume, 1);
             str_copy(text[2] + str_len(text[2]), "%", 2);
             *label = T("Volume", "Volume"); *value = audio_ready() ? text[2] : T("nessun audio", "no audio");
             break;
         case 7: *label = T("Suono di prova", "Test sound"); *value = T("Suona", "Play"); break;
+        case 8: *label = T("Aggiornamenti automatici", "Automatic updates"); *value = auto_update ? T("Attivi", "On") : T("Spenti", "Off"); break;
+        case 9: *label = update_status_line(); *value = T("Controlla ora", "Check now"); break;
         }
-        return 8;
+        return 10;
     }
     if (s == 2) {
         switch (i) {
@@ -397,6 +400,8 @@ static void settings_click(int s, int i)
         else if (i == 2) dnd = !dnd;
         else if (i == 6) { audio_volume = audio_volume >= 100 ? 0 : audio_volume + 10; audio_chime(); }
         else if (i == 7) { audio_chime(); return; }
+        else if (i == 8) auto_update = !auto_update;
+        else if (i == 9) { update_check_now(); return; }
         else return;
     } else if (s == 2) {
         if (i == 0) {

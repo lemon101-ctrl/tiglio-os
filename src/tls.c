@@ -117,6 +117,19 @@ void tls_flush(void) { br_ssl_engine_flush(&client.eng, 0); }
 int tls_error(void) { return br_ssl_engine_last_error(&client.eng); }
 
 /* Impronta SHA-256 in esadecimale, per controllare cio' che si scarica. */
+/* SHA-256 a pezzi, per i file troppo grandi per stare in memoria tutti insieme (aggiornamenti). */
+static br_sha256_context big_sha;
+void sha256_start(void) { br_sha256_init(&big_sha); }
+void sha256_add(const void *data, int len) { br_sha256_update(&big_sha, data, (size_t)len); }
+void sha256_finish_hex(char *out)
+{
+    u8 h[32];
+    int i;
+    br_sha256_out(&big_sha, h);
+    for (i = 0; i < 32; i++) { out[i * 2] = "0123456789abcdef"[h[i] >> 4]; out[i * 2 + 1] = "0123456789abcdef"[h[i] & 15]; }
+    out[64] = 0;
+}
+
 void sha256_hex(const void *data, int len, char *out)
 {
     br_sha256_context c;

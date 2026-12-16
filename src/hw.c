@@ -53,6 +53,7 @@ static const char it_upper[58] =
     "\0\033!\"L$%&/()=?^\b\tQWERTYUIOPe*\n\0ASDFGHJKLoa|\0uZXCVBNM;:_\0*\0 ";
 int layout_it = 1;
 static int altgr;
+int key_shift;
 
 static char altgr_char(u8 code)
 {
@@ -75,18 +76,28 @@ static void keyboard(u8 code)
         if (code == 0x4D) push_key(EV_RIGHT, 0);
         if (code == 0x49) push_key(EV_PGUP, 0);
         if (code == 0x51) push_key(EV_PGDN, 0);
+        if (code == 0x47) push_key(EV_HOME, 0);
+        if (code == 0x4F) push_key(EV_END, 0);
+        if (code == 0x53) push_key(EV_DEL, 0);
         if ((code & 0x7F) == 0x38) altgr = !(code & 0x80);
         if ((code & 0x7F) == 0x1D && !altgr) ctrl = !(code & 0x80);
         return;
     }
-    if (code == 0x2A || code == 0x36) { shift = 1; return; }
-    if (code == 0xAA || code == 0xB6) { shift = 0; return; }
+    if (code == 0x2A || code == 0x36) { shift = key_shift = 1; return; }
+    if (code == 0xAA || code == 0xB6) { shift = key_shift = 0; return; }
     if (code == 0x1D || code == 0x9D) { ctrl = code == 0x1D; return; }
     if (code & 0x80) return;
     if (ctrl && !altgr) {                           /* C, X, V */
         if (code == 0x2E) push_key(EV_COPY, 0);
         if (code == 0x2D) push_key(EV_CUT, 0);
         if (code == 0x2F) push_key(EV_PASTE, 0);
+        if (code == 0x1F) push_key(EV_SAVE, 0);         /* S */
+        if (code == 0x18) push_key(EV_OPEN, 0);         /* O */
+        if (code == 0x31) push_key(EV_NEW, 0);          /* N */
+        if (code == 0x39) push_key(EV_SUGGEST, 0);      /* spazio */
+        if (code == 0x21) push_key(EV_FIND, 0);         /* F */
+        if (code == 0x2C) push_key(EV_UNDO, 0);         /* Z */
+        if (code == 0x1E) push_key(EV_SELALL, 0);       /* A */
         return;
     }
     if (code == 0x41) { push_key(EV_F7, 0); return; }
@@ -94,6 +105,11 @@ static void keyboard(u8 code)
     if (code == 0x43) { push_key(EV_F9, 0); return; }
     if (code == 0x44) { push_key(EV_F10, 0); return; }
     if (code == 0x57) { push_key(EV_F11, 0); return; }
+    if (code == 0x58) { push_key(EV_F12, 0); return; }
+    if (code == 0x47 || code == 0x4F || code == 0x53) {       /* tastierino senza Bloc Num */
+        push_key(code == 0x47 ? EV_HOME : code == 0x4F ? EV_END : EV_DEL, 0);
+        return;
+    }
     if (code >= 0x3B && code <= 0x40) { push_key(EV_F1 + (code - 0x3B), 0); return; }
     if (layout_it && code == 0x56) { push_key(EV_KEY, shift ? '>' : '<'); return; }
     if (code >= 58) return;

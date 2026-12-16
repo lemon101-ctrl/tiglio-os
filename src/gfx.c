@@ -283,6 +283,7 @@ int ui_cp_width(u32 c, int font)
 }
 int ui_char_width(char c, int font) { return glyph_of(&fonts[font], c)->advance; }
 int ui_height(int font) { return fonts[font].line; }
+int ui_ascent(int font) { return fonts[font].ascent; }
 
 static void draw_glyph(const Font *f, const Glyph *g, int x, int y, u32 color)
 {
@@ -591,6 +592,9 @@ void gfx_pointer(int style, int x, int y)
 }
 
 /* Immagine con trasparenza e immagine piena. */
+static int image_alpha = 255;               /* trasparenza in piu' per le immagini (dissolvenze) */
+void gfx_alpha(int a) { image_alpha = a < 0 ? 0 : a > 255 ? 255 : a; }
+
 void gfx_image(int x, int y, int w, int h, const u32 *p)
 {
     int i, j;
@@ -598,9 +602,114 @@ void gfx_image(int x, int y, int w, int h, const u32 *p)
         if (y + j < cy0 || y + j >= cy1) continue;
         for (i = 0; i < w; i++) {
             u32 c = p[j * w + i];
-            dot(x + i, y + j, c & 0xffffff, (int)(c >> 24));
+            dot(x + i, y + j, c & 0xffffff, (int)(c >> 24) * image_alpha / 255);
         }
     }
+}
+
+/* Rettangolo tondo con sfumatura da sinistra a destra (barre di avanzamento). */
+void gfx_hgrad(int x, int y, int w, int h, int r, u32 left, u32 right, int a)
+{
+    int i, j;
+    if (w <= 0 || h <= 0) return;
+    if (r > w / 2) r = w / 2;
+    if (r > h / 2) r = h / 2;
+    for (i = 0; i < w; i++) {
+        u32 color = mix(left, right, w > 1 ? i * 255 / (w - 1) : 0);
+        int ex = i < r ? r - i : i >= w - r ? i - (w - r) + 1 : 0;
+        for (j = 0; j < h; j++) {
+            int ey = j < r ? r - j : j >= h - r ? j - (h - r) + 1 : 0, cover = 256;
+            if (ex && ey) {
+                int dx = ex * 256 - 128, dy = ey * 256 - 128;
+                cover = r * 256 - (int)isqrt((u32)(dx * dx + dy * dy)) + 128;
+                if (cover <= 0) continue;
+                if (cover > 256) cover = 256;
+            }
+            dot(x + i, y + j, color, a * cover >> 8);
+        }
+    }
+}
+
+/* Alone di luce rotondo che sfuma verso i bordi. */
+void gfx_glow(int cx, int cy, int radius, u32 color, int strength)
+{
+    int i, j, r2 = radius * radius;
+    if (radius <= 0) return;
+    for (j = -radius; j < radius; j++) {
+        if (cy + j < cy0 || cy + j >= cy1) continue;
+        for (i = -radius; i < radius; i++) {
+            int d = i * i + j * j, k;
+            if (d >= r2) continue;
+            k = 255 - d * 255 / r2;
+            dot(cx + i, cy + j, color, strength * (k * k >> 8) >> 8);
+        }
+    }
+}
+
+/* Il marchio di Tiglio: 0 = 128 punti, 1 = 24; size piu' grande o piu' piccolo: scalato. */
+void gfx_logo(int x, int y, int size)
+{
+    if (size == 128) gfx_image(x, y, 128, 128, logo_art[0]);
+    else if (size == 24) gfx_image(x, y, 24, 24, logo_art[1]);
+    else gfx_image_smooth(x, y, size, size, logo_art[0], 128, 128);
+}
+
+/* Immagine scalata con la media dei punti (piu' morbida del punto piu' vicino). */
+void gfx_image_smooth(int x, int y, int w, int h, const u32 *p, int sw, int sh)
+{
+    int i, j;
+    if (w <= 0 || h <= 0) return;
+    for (j = 0; j < h; j++) {
+        int sy0 = j * sh / h, sy1 = (j + 1) * sh / h;
+        if (y + j < cy0 || y + j >= cy1) continue;
+        if (sy1 <= sy0) sy1 = sy0 + 1;
+        for (i = 0; i < w; i++) {
+            int sx0 = i * sw / w, sx1 = (i + 1) * sw / w, a = 0, r = 0, g = 0, b = 0, n = 0, u, v;
+            if (sx1 <= sx0) sx1 = sx0 + 1;
+            for (v = sy0; v < sy1; v++)
+                for (u = sx0; u < sx1; u++) {
+                    u32 c = p[v * sw + u];
+                    int al = (int)(c >> 24);
+                    a += al; r += (int)(c >> 16 & 255) * al; g += (int)(c >> 8 & 255) * al; b += (int)(c & 255) * al; n++;
+                }
+            if (!a) continue;
+            dot(x + i, y + j, (u32)(r / a) << 16 | (u32)(g / a) << 8 | (u32)(b / a), a / n * image_alpha / 255);
+        }
+    }
+}
+
+/* Barra di avanzamento: verde che va verso l'oro, con un riflesso che scorre.
+   value da 0 a 1000; -1 = non si sa quanto manca (scorre e basta). */
+void ui_progress(int x, int y, int w, int h, int value, u32 track)
+{
+    int fill, shine, sw = w / 4 > 30 ? w / 4 : 30, i;
+    gfx_round(x, y, w, h, h / 2, track, track >> 24 ? (int)(track >> 24) : 255);
+    if (value < 0) {                                    /* un pezzo che va avanti e indietro */
+        int seg = w / 3, pos = (int)(ticks * 3 % (u64)(2 * (w - seg)));
+        if (pos > w - seg) pos = 2 * (w - seg) - pos;
+        gfx_hgrad(x + pos, y, seg, h, h / 2, 0x2bb583, 0xe8c872, 255);
+        return;
+    }
+    if (value > 1000) value = 1000;
+    fill = (int)((long long)w * value / 1000);
+    if (fill < h) fill = value > 0 ? h : 0;
+    if (!fill) return;
+    gfx_hgrad(x, y, fill, h, h / 2, 0x2bb583, mix(0x2bb583, 0xe8c872, fill * 255 / w), 255);
+    shine = (int)(ticks * 4 % (u64)(fill + sw)) - sw;  /* il riflesso, solo sulla parte piena */
+    for (i = 0; i < sw; i++) {
+        int k = i < sw / 2 ? i * 2 * 255 / sw : (sw - i) * 2 * 255 / sw, j, px = shine + i;
+        if (px < h / 2 || px >= fill - h / 2) continue;
+        for (j = 1; j < h - 1; j++) dot(x + px, y + j, 0xffffff, k * 110 >> 8);
+    }
+}
+
+/* Testo con le lettere distanziate (titoli). */
+int ui_text_spaced(int x, int y, const char *s, u32 color, int font, int gap)
+{
+    int from = x;
+    char one[2] = {0, 0};
+    for (; *s; s++) { one[0] = *s; x += ui_text(x, y, one, color, font) + gap; }
+    return x - from - gap;
 }
 
 /* Immagine portata a w x h (punto piu' vicino), solo la parte visibile. */

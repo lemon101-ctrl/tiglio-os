@@ -754,7 +754,7 @@ static void request_url_load(const char *url)
         append(request, path, sizeof(request));
         append(request, " HTTP/1.0\r\nHost: ", sizeof(request));
         append(request, host, sizeof(request));
-        append(request, "\r\nUser-Agent: TiglioOS/0.12 (hobby OS)\r\n", sizeof(request));
+        append(request, "\r\nUser-Agent: TiglioOS/" TIGLIO_VERSION " (hobby OS)\r\n", sizeof(request));
         if (job == GET_XHR && cur_active) {
             /* intestazioni dello script, tranne quelle che decide il browser */
             static const char *const forbidden[] = {"host:", "cookie:", "content-length:", "connection:", "user-agent:", "transfer-encoding:",

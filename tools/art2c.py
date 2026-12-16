@@ -243,6 +243,35 @@ ICONS = [(terminal, (55, 65, 81), (17, 24, 39)), (notes, (253, 224, 71), (245, 1
          (music, (167, 139, 250), (109, 40, 217)), (publish, (244, 114, 182), (190, 24, 93))]
 
 
+def leaf_points(cx, cy, size):
+    """Contorno di una foglia di tiglio: cuore largo con la punta in alto."""
+    import math
+    pts = []
+    for i in range(181):
+        t = math.pi * 2 * i / 180
+        # cardioide schiacciata: base a cuore, punta allungata
+        x = 16 * math.sin(t) ** 3
+        y = 13 * math.cos(t) - 5 * math.cos(2 * t) - 2 * math.cos(3 * t) - math.cos(4 * t)
+        pts.append((cx + x * size / 34, cy + y * size / 34 - size * 0.06))
+    return pts
+
+
+def logo(size):
+    """Il marchio di Tiglio: foglia chiara su una piastrella verde, con le venature."""
+    big = 512
+    im = tile((52, 211, 153), (6, 95, 70)).resize((big, big), Image.LANCZOS)
+    d = ImageDraw.Draw(im)
+    pts = leaf_points(big / 2, big / 2 + 8, big * 0.62)
+    d.polygon(pts, (246, 250, 244, 255))
+    green = (12, 107, 71, 255)
+    line(d, [(big / 2, big * 0.20), (big / 2, big * 0.66)], 16, green)
+    line(d, [(big / 2, big * 0.66), (big / 2 + big * 0.03, big * 0.84)], 16, (246, 250, 244, 255))
+    for k, (y0, dx, dy) in enumerate([(0.36, 0.11, -0.07), (0.47, 0.17, -0.09), (0.58, 0.19, -0.08)]):
+        for sgn in (-1, 1):
+            line(d, [(big / 2, big * y0), (big / 2 + sgn * big * dx, big * (y0 + dy))], 13, green)
+    return im.resize((size, size), Image.LANCZOS)
+
+
 def glyphs():
     """Piccoli simboli dei comandi (sola trasparenza, 16x16)."""
     def close(d):
@@ -276,7 +305,78 @@ def glyphs():
         box(d, 20, 22, 44, 56, 5)
         line(d, [(26, 10), (38, 10)], 6)
 
-    for draw in (close, back, forward, reload, lock, plus, search, trash):
+    def folder(d):
+        box(d, 6, 16, 58, 54, 6)
+        box(d, 6, 10, 28, 20, 4)
+
+    def file(d):
+        d.polygon([(14, 6), (40, 6), (52, 18), (52, 58), (14, 58)], W)
+
+    def play(d):
+        d.polygon([(18, 10), (54, 32), (18, 54)], W)
+
+    def up(d):
+        line(d, [(14, 34), (32, 16), (50, 34)], 7)
+        line(d, [(32, 18), (32, 52)], 7)
+
+    def pencil(d):
+        line(d, [(14, 50), (46, 18)], 10)
+        d.polygon([(8, 56), (12, 44), (20, 52)], W)
+
+    def brush(d):
+        line(d, [(22, 42), (50, 14)], 8)
+        dot(d, 16, 48, 10)
+
+    def eraser(d):
+        d.polygon([(8, 40), (34, 14), (56, 36), (30, 60)], W)
+
+    def seg(d):
+        line(d, [(12, 52), (52, 12)], 7)
+
+    def rect(d):
+        d.rectangle([10, 14, 54, 50], outline=W, width=7)
+
+    def ellipse(d):
+        d.ellipse([8, 12, 56, 52], outline=W, width=7)
+
+    def bucket(d):
+        d.polygon([(10, 30), (30, 10), (50, 30), (30, 50)], W)
+        dot(d, 52, 48, 7)
+
+    def book(d):
+        box(d, 8, 10, 30, 54, 4)
+        box(d, 34, 10, 56, 54, 4)
+
+    def save(d):
+        box(d, 8, 8, 56, 56, 6)
+        box(d, 18, 12, 44, 24, 2, (0, 0, 0, 0))
+        box(d, 16, 34, 48, 52, 3, (0, 0, 0, 0))
+
+    def minus(d):
+        line(d, [(14, 32), (50, 32)], 7)
+
+    def square(d):
+        d.rectangle([14, 14, 50, 50], outline=W, width=7)
+
+    def stop(d):
+        box(d, 14, 14, 50, 50, 5)
+
+    def gear(d):
+        import math
+        for i in range(8):
+            a = math.pi * i / 4
+            line(d, [(32 + 14 * math.cos(a), 32 + 14 * math.sin(a)), (32 + 26 * math.cos(a), 32 + 26 * math.sin(a))], 9)
+        d.ellipse([14, 14, 50, 50], outline=W, width=8)
+
+    def check(d):
+        line(d, [(12, 34), (26, 48), (52, 18)], 8)
+
+    def home(d):
+        d.polygon([(32, 6), (60, 30), (52, 30), (52, 58), (12, 58), (12, 30), (4, 30)], W)
+        box(d, 26, 38, 38, 58, 3, (0, 0, 0, 0))
+
+    for draw in (close, back, forward, reload, lock, plus, search, trash, folder, file, play, up, pencil, brush,
+                 eraser, seg, rect, ellipse, bucket, book, save, minus, square, stop, gear, check, home):
         im = Image.new("RGBA", (64, 64), (0, 0, 0, 0))
         draw(ImageDraw.Draw(im))
         yield im.resize((16, 16), Image.LANCZOS).getchannel("A").tobytes()
@@ -376,6 +476,14 @@ def main(font_dir, out_path):
             data += [(a << 24) | (r << 16) | (g << 8) | b for r, g, b, a in small.getdata()]
         out.append(array("u32", "ic%d" % size, data, "0x%x", 12))
     out.append("const u32 *const icon_art[3] = {%s};\n" % ", ".join("ic%d" % s for s in SIZES))
+
+    data = []
+    for size in (128, 24):
+        small = logo(size)
+        data += [(a << 24) | (r << 16) | (g << 8) | b for r, g, b, a in small.getdata()]
+    out.append(array("u32", "logo_px", data, "0x%x", 12))
+    out.append("const u32 *const logo_art[2] = {logo_px, logo_px + 128 * 128};\n")
+    logo(256).save(pathlib.Path(out_path).with_name("logo.png"))
 
     out.append(array("u8", "gly", list(b"".join(glyphs())), per=32))
     out.append("const u8 *const glyph_art = gly;\n")

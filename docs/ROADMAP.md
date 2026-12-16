@@ -14,7 +14,7 @@ credited, never presented as ours.
 | 4 | `.tig` format, Semi compiler and C kit | done |
 | 5 | TLS (done, with BearSSL) and signature checks for downloads | half done |
 | 6 | Tiglio Store: install, remove, reinstall | done, with online catalogue |
-| 7 | Coding app with lessons and levels | done |
+| 7 | Tiglio Code: a development environment with completion and a full manual (lessons removed in 0.14) | done |
 | 8 | Real hardware: USB keyboard and mouse, AHCI/NVMe, installer | to do |
 
 ## Modern websites

@@ -2,27 +2,32 @@
 
 A small operating system written from scratch, for learning and for fun.
 
-![Tiglio OS](docs/screenshot.png)
+![Tiglio OS 0.14: Tiglio Code](docs/history/0.14-code.jpg)
 
-**Status: early prototype (0.11).** It has only been tested in VirtualBox.
+**Status: early prototype (0.14).** It has only been tested in VirtualBox.
 
-*[Leggimi in italiano](README.it.md)*
+*[Leggimi in italiano](README.it.md)* · **[What's new (changelog)](CHANGELOG.md)** · **[From 0.1 to today, with screenshots](docs/HISTORY.md)**
+
+![0.1 and 0.14](docs/history/prima-dopo.jpg)
 
 ## What it does
 
 - Own UEFI bootloader and x86-64 kernel. Third-party parts: the HTTPS library, the image decoder, the JavaScript engine and the fonts (see [credits](THIRD_PARTY.md))
 - First-boot setup: language (English or Italian), keyboard, pointer, wallpaper. All changeable later in Settings
 - Desktop and taskbar with icons, movable windows
-- Terminal, notes, paint, file manager and settings
+- Cinematic boot animation with a progress bar that follows the real boot steps
+- Apps all named Tiglio X: Tiglio Terminal, Notes, Paint, Files, Settings, Web, Code, Store, Info
+- A real file system (TFS2) with folders, long names, files up to 8 MB and copy-on-write saves; one Open/Save dialog for every app
+- Automatic updates: new versions are downloaded from GitHub Releases in the background, checked with SHA-256 and installed at the next restart, with a fallback to the old version
 - Web browser with HTTPS, certificate checks and search (see the limits below)
 - Semi, a small language compiled to native x86-64 `.tig` programs, with keys, timing and its own screen ([reference](docs/SEMI.md))
 - Its own graphics engine: anti-aliased text, rounded windows with soft shadows, a dock and drawn icons, all in software
-- Code, an app from the Store that teaches programming: lessons in levels, a manual, an editor and automatic checks
+- Tiglio Code, a development environment for Semi and JavaScript: project folders, tabs, syntax colours, completion, live error checking, and a complete manual inside the app
 - Tiglio Store: apps downloaded from a [public catalogue](https://github.com/lemon101-ctrl/tiglio-store), with progress, size and SHA-256 check, updates and removal
 - A [C kit](docs/SDK.md) to write full colour apps with mouse and keyboard, compiled to `.tig`
 - `.tig` programs and user programs run in ring 3 with their own page tables; a faulty one is stopped and the system keeps running
 - Preemptive multitasking, up to 8 tasks
-- Files saved to a dedicated ATA disk (64 files of 2 KB); a disk with unknown data is left untouched
+- Files saved to a dedicated 512 MB ATA data disk; a disk with unknown data is left untouched
 - Wired networking (Intel 82540EM only): DHCP, ARP, DNS, TCP, `ping`
 - No accounts, no telemetry, no data collection
 
@@ -79,7 +84,7 @@ forever
 end
 ```
 
-The whole language is in [docs/SEMI.md](docs/SEMI.md).
+The whole language is explained in the [Tiglio Code manual](docs/manual/en.md) (also inside the app, F12).
 
 ## The Store
 
@@ -87,6 +92,16 @@ The system reads the catalogue from [tiglio-store](https://github.com/lemon101-c
 over HTTPS and downloads an app when you ask for it. Only the maintainer can publish
 ([how](docs/SDK.md#publishing)). GitHub sees the IP address of who downloads. The files are
 checked against the SHA-256 written in the catalogue; they are not signed with a separate key.
+
+## Updates
+
+Every release on GitHub carries `update.txt`, the system in 640 KB pieces and their SHA-256
+hashes (made by `tools/make_update.py`). Tiglio reads `update.txt` from the latest release half a
+minute after start-up and then every 6 hours, downloads the pieces in the background, checks every
+hash and the hash of the whole file, and writes it to the data disk. At the next restart the boot
+loader checks the hash once more and starts the new version; if it fails to start three times, the
+old one stays. Nothing is sent except the downloads themselves (GitHub sees the IP address).
+Turn it off in Settings › System.
 
 ## Run it (Windows)
 
@@ -96,16 +111,17 @@ Requirements: Visual Studio 2022 with C++ tools, Python 3 with Pillow, VirtualBo
 powershell -ExecutionPolicy Bypass -File .\run.ps1
 ```
 
-Files are stored in `build\data.vdi`: rebuilding keeps it, deleting it starts over.
+Files are stored in `build\data.vdi` (512 MB; an older 8 MB disk is enlarged automatically and keeps its files): rebuilding keeps it, deleting it starts over.
 `build.ps1` only builds `build\tiglio.img`. Building on Linux and macOS is not supported yet.
 Do not boot it on real hardware: there are no USB, SATA AHCI or NVMe drivers yet and it
 has never been tried there.
 
-Type `help` in the terminal and `guide` to learn. Keys: F1-F7 open apps, F8 next browser tab, Tab switches,
+Type `help` in the terminal; open Tiglio Code and press F12 for the manual. Keys: F1-F7 open apps, F8 next browser tab, Tab switches,
 Esc closes, arrows or PageUp/PageDown scroll the browser.
 
 ## More
 
+- [Changelog](CHANGELOG.md) and [history with screenshots](docs/HISTORY.md)
 - [Roadmap](docs/ROADMAP.md)
 - [Privacy and law notes](docs/LEGAL.md)
 

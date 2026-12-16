@@ -1,5 +1,8 @@
 # Semi
 
+Quick reference. The complete explanation, with examples and error messages, is the
+[Tiglio Code manual](manual/en.md) ([italiano](manual/it.md)), also inside Tiglio Code with F12.
+
 One command per line, `#` starts a comment. Variables are `a` to `z`, numbers are whole
 numbers from 0 to 999999999, `'w'` is the code of a key. One operation per line. The
 Italian words in the second column work the same.

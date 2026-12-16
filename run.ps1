@@ -1,4 +1,4 @@
-# Compila e avvia Tiglio OS in una macchina virtuale VirtualBox chiamata "TiglioOS"
+﻿# Compila e avvia Tiglio OS in una macchina virtuale VirtualBox chiamata "TiglioOS"
 $ErrorActionPreference = 'Stop'
 $root = $PSScriptRoot
 & "$root\build.ps1"
@@ -34,6 +34,11 @@ $data = "$root\build\data.vdi"
 if (-not ((& $vbox showvminfo $vm --machinereadable) -match '^storagecontrollername\d+="IDE"')) {
     Invoke-VBox storagectl $vm --name IDE --add ide
 }
-if (-not (Test-Path $data)) { Invoke-VBox createmedium disk --filename $data --size 8 }
+# 512 MB: cartelle, file grandi e spazio per gli aggiornamenti (dalla 0.14). Un disco piu' piccolo
+# di una versione vecchia si allarga: i file restano dove sono, Tiglio li porta nelle cartelle da solo.
+if (-not (Test-Path $data)) { Invoke-VBox createmedium disk --filename $data --size 512 }
+elseif ((& $vbox showmediuminfo disk $data) -match '^Capacity:\s+(\d+) MBytes' -and [int]$Matches[1] -lt 512) {
+    Invoke-VBox modifymedium disk $data --resize 512
+}
 Invoke-VBox storageattach $vm --storagectl IDE --port 0 --device 0 --type hdd --medium $data
 Invoke-VBox startvm $vm --type $(if ($args -contains '-headless') { 'headless' } else { 'gui' })

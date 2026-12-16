@@ -228,9 +228,16 @@ static const char *line(const char *p, const char *end)
     return 0;
 }
 
+int tig_quiet;                  /* 1 = controlla soltanto, senza scrivere (Tiglio Code mentre scrivi) */
+int tig_error_line;
+char tig_error[64];
+
 static void report(int number, const char *why)
 {
     char out[64], num[8];
+    tig_error_line = number;
+    str_copy(tig_error, why, sizeof(tig_error));
+    if (tig_quiet) return;
     str_copy(out, T("Compilatore, riga ", "Compiler, line "), 24);
     str_num(num, number, 1);
     str_copy(out + str_len(out), num, 8);
@@ -246,6 +253,8 @@ int tig_build(const char *source, char *out)
     int number = 0, i;
 
     size = depth = string_count = overflow = 0;
+    tig_error_line = 0;
+    tig_error[0] = 0;
     bytes("\x49\xBF", 2);                                   /* mov r15, dati */
     word32((u32)(USER_BASE + 4096));
     word32((u32)((USER_BASE + 4096) >> 32));
