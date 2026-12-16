@@ -274,6 +274,8 @@ int app_key(void)
 
 void app_show(void) { memcpy(prog_front, prog_back, sizeof(prog_front)); }
 
+void ui_request_redraw(void) { app_dirty = 1; }
+
 void app_present(const u32 *pixels)
 {
     memcpy(app_screen, pixels, sizeof(app_screen));
@@ -731,12 +733,18 @@ static void run(char *cmd)
         print(T("net  ping NOME|IP  hw  web INDIRIZZO|RICERCA (F7)", "net  ping NAME|IP  hw  web ADDRESS|SEARCH (F7)"));
         print(T("get INDIRIZZO (anche curl, wget)  downloads", "get ADDRESS (also curl, wget)  downloads"));
         print(T("defender scan|on|off  lock", "defender scan|on|off  lock"));
-        print(T("js CODICE (JavaScript)  jslog (console delle pagine)", "js CODE (JavaScript)  jslog (page console)"));
+        print(T("js CODICE (JavaScript)  jsp CODICE (nella pagina)  jslog", "js CODE (JavaScript)  jsp CODE (in the page)  jslog"));
         print(T("F1 terminale  F2 note  F3 disegno  F4 info  Esc chiudi", "F1 terminal  F2 notes  F3 paint  F4 info  Esc close"));
     } else if (str_eq(cmd, "js")) {
         static char out[2048];
         if (!*arg) { print(T("Uso: js CODICE   es. js [1,2,3].map(x=>x*2)", "Usage: js CODE   e.g. js [1,2,3].map(x=>x*2)")); return; }
         js_eval_terminal(arg, out, sizeof(out));
+        if (js_console_text()[0]) { print(js_console_text()); js_console_clear(); }
+        print(out);
+    } else if (str_eq(cmd, "jsp")) {                     /* JavaScript dentro la pagina aperta nel browser */
+        static char out[2048];
+        if (!*arg) { print(T("Uso: jsp CODICE   es. jsp document.title", "Usage: jsp CODE   e.g. jsp document.title")); return; }
+        js_eval_page(arg, out, sizeof(out));
         if (js_console_text()[0]) { print(js_console_text()); js_console_clear(); }
         print(out);
     } else if (str_eq(cmd, "jslog")) {

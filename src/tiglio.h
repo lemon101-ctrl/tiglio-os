@@ -47,6 +47,7 @@ void gfx_init(BootInfo *bi);
 void gfx_flip(void);
 void gfx_clip(int x, int y, int w, int h);
 void gfx_clip_off(void);
+void gfx_target(u32 *buf, int w, int h);      /* disegna in un buffer; 0 = schermo */
 void gfx_rect(int x, int y, int w, int h, u32 color);
 void gfx_round(int x, int y, int w, int h, int r, u32 color, int alpha);
 void gfx_grad(int x, int y, int w, int h, int r, u32 top, u32 bottom);
@@ -301,6 +302,7 @@ int  paging_identity(u64 phys);             /* rende raggiungibili registri sopr
 void app_clipboard(const char *text, int len);
 const char *clipboard_text(void);
 int  js_eval_terminal(const char *src, char *out, int max);
+int  js_eval_page(const char *src, char *out, int max);
 const char *js_console_text(void);
 void js_console_clear(void);
 int  app_music_read(const char *name, u8 *out, int max);

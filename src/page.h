@@ -70,7 +70,7 @@ void css_add_media(const char *css, int len, const char *media);
 void doc_build(Doc *d, const char *html, const char *base, int width);
 void doc_layout(Doc *d, int width);     /* rifa' l'impaginazione (nuova larghezza o immagini arrivate) */
 void url_absolute(char *to, const char *base, const char *href);
-typedef struct { char src[URL_MAX]; int at, len; } HtmlScript;
+typedef struct { char src[URL_MAX]; int at, len; u8 kind; } HtmlScript;      /* kind: 0 classico, 1 modulo, 2 importmap */
 int  html_scripts(const char *html, const char *base, HtmlScript *out, int max);
 
 /* albero della pagina per JavaScript (html.c) */
@@ -97,7 +97,12 @@ void gfx_image_scaled(int x, int y, int w, int h, const u32 *argb, int sw, int s
 /* JavaScript (js.c) */
 void js_page_open(Doc *d);
 void js_page_close(Doc *d);
-void js_page_run(Doc *d, const char *code, int len, const char *name);
+void js_page_run(Doc *d, const char *code, int len, const char *name, int kind);
+int  js_modules_busy(void);                         /* un modulo aspetta i file che importa */
+const char *js_module_wanted(void);                 /* il prossimo modulo da scaricare, 0 nessuno */
+void js_module_arrived(const char *url, const char *body, int n, int ok);
+void js_page_response(int id, int status, const char *head, int hlen, const char *body, int n, const char *url);
+int  web_request(int id, const char *method, const char *url, const char *headers, const u8 *body, int len);
 void js_page_ready(Doc *d);
 int  js_page_click(Doc *d, int node);
 int  js_page_submit(Doc *d, int node);

@@ -24,7 +24,7 @@ static Tab *tab = tabs;
 static int tab_count = 1, tab_now, visible = 20, view_width = 1000, view_height = 500;
 
 /* cio' che si sta scaricando */
-enum { GET_PAGE, GET_SHEET, GET_IMAGE, GET_FILE, GET_SCRIPT };
+enum { GET_PAGE, GET_SHEET, GET_IMAGE, GET_FILE, GET_SCRIPT, GET_XHR, GET_MODULE };
 static int job, image_job;
 static FetchDone file_done;
 static Tab *job_tab;
@@ -42,7 +42,7 @@ static int state;
 static u32 peer, snd_seq, rcv_next;
 static u16 port = 40000;
 static u64 last_activity, retry_at;
-static char request[10240];
+static char request[73728];                /* intestazioni e corpo (fino a 64 KB) */
 static int request_len, request_done;
 static int secure;
 static u16 remote = 80;
@@ -60,6 +60,7 @@ static void append(char *dst, const char *src, int max)
 }
 
 static void request_url_load(const char *url);
+const char *web_page_url(void);
 static void scripts_run(void);
 #define MAX_SCRIPTS 48
 static HtmlScript scripts[MAX_SCRIPTS];
@@ -67,6 +68,35 @@ static char *script_code[MAX_SCRIPTS];
 static int script_count, script_next, script_ready;
 static Tab *script_tab;
 static char pending_nav[URL_MAX];
+
+/* richieste degli script (fetch, XMLHttpRequest), una alla volta come tutto il resto */
+#define MAX_REQ 32
+#define REQ_BODY_MAX 65536
+typedef struct { int id, len; char method[12]; char *url, *headers; u8 *body; } Req;
+static Req reqs[MAX_REQ], cur;
+static int req_count, cur_active;
+static char module_url[URL_MAX];
+
+static char *text_dup(const char *t)
+{
+    int n = str_len(t);
+    char *c = kmalloc((u64)n + 1);
+    if (c) memcpy(c, t, n + 1);
+    return c;
+}
+static void req_free(Req *r)
+{
+    kfree(r->url); kfree(r->headers); kfree(r->body);
+    memset(r, 0, sizeof(*r));
+}
+static void requests_drop(void)
+{
+    int i;
+    for (i = 0; i < req_count; i++) req_free(&reqs[i]);
+    req_count = 0;
+    if (cur_active) req_free(&cur);
+    cur_active = 0;
+}
 
 static void finish(void);
 
@@ -202,6 +232,24 @@ static void split_url(const char *url, char *h, int hmax, char *p, int pmax, int
     str_copy(p, *url == '/' ? url : "/", pmax);
 }
 
+/* stesso sito della pagina (gli ultimi due nomi uguali): solo allora fetch manda e riceve cookie */
+static const char *site_of(const char *h)
+{
+    int n = str_len(h), dots = 0;
+    while (n > 0) {
+        if (h[n - 1] == '.' && ++dots == 2) break;
+        n--;
+    }
+    return h + n;
+}
+static int same_site(const char *h)
+{
+    char ph[96], pp[URL_MAX];
+    int sec;
+    split_url(web_page_url(), ph, sizeof(ph), pp, sizeof(pp), &sec);
+    return str_len(site_of(ph)) == str_len(site_of(h)) && url_starts(site_of(ph), site_of(h));
+}
+
 void web_cookie_get(const char *url, char *out, int max)
 {
     char h[96], p[URL_MAX];
@@ -235,6 +283,11 @@ static void fail(const char *why)
     if (was == GET_FILE) { if (file_done) file_done(0, 0, 0); return; }
     if (was == GET_IMAGE) return;               /* si passa alla prossima */
     if (was == GET_SHEET) { job = GET_SHEET; finish(); return; }
+    if (was == GET_XHR) {                       /* errore di rete: fetch lo rifiuta */
+        if (cur_active) { int id = cur.id; req_free(&cur); cur_active = 0; js_page_response(id, 0, 0, 0, 0, 0, 0); }
+        return;
+    }
+    if (was == GET_MODULE) { js_module_arrived(module_url, 0, 0, 0); return; }
     if (was == GET_SCRIPT) {                    /* script non scaricato: si salta */
         if (script_tab && script_next < script_count) {
             script_code[script_next] = kmalloc(1);
@@ -266,6 +319,8 @@ static void scripts_drop(void)
 
 static void js_stop(void)
 {
+    if (state != IDLE && (job == GET_XHR || job == GET_MODULE)) { state = IDLE; job = GET_PAGE; }
+    requests_drop();
     js_page_close(0);
     scripts_drop();
 }
@@ -278,6 +333,12 @@ static void scripts_run(void)
 {
     while (script_tab && script_next < script_count) {
         HtmlScript *s = &scripts[script_next];
+        if (js_modules_busy()) return;                  /* un modulo aspetta i suoi import */
+        if (s->kind == 1 && s->src[0]) {                /* i moduli si scaricano con i loro import */
+            js_page_run(&script_tab->doc, 0, 0, s->src, 1);
+            script_next++;
+            continue;
+        }
         if (s->src[0] && !script_code[script_next]) {
             if (state != IDLE || job != GET_PAGE || !net_ip()) return;
             job = GET_SCRIPT;
@@ -287,12 +348,12 @@ static void scripts_run(void)
             return;
         }
         if (script_code[script_next] && script_code[script_next][0])
-            js_page_run(&script_tab->doc, script_code[script_next], str_len(script_code[script_next]), s->src[0] ? s->src : script_tab->current);
+            js_page_run(&script_tab->doc, script_code[script_next], str_len(script_code[script_next]), s->src[0] ? s->src : script_tab->current, s->kind);
         kfree(script_code[script_next]);
         script_code[script_next] = 0;
         script_next++;
     }
-    if (script_tab && !script_ready) {
+    if (script_tab && !script_ready && !js_modules_busy()) {
         script_ready = 1;
         js_page_ready(&script_tab->doc);
     }
@@ -563,7 +624,7 @@ static void finish(void)
     for (p = page; *p && *p != ' '; p++) ;
     for (i = 1; i <= 3 && p[i] >= '0' && p[i] <= '9'; i++) code = code * 10 + p[i] - '0';
     body[2] = 0;
-    if (was == GET_PAGE || was == GET_FILE)
+    if (was == GET_PAGE || was == GET_FILE || (was == GET_XHR && same_site(host)))
         for (p = page; *p; p++)
             if ((p == page || p[-1] == '\n') && starts(p, "set-cookie:")) cookie_set(p + 11);
     body += 4;
@@ -584,6 +645,10 @@ static void finish(void)
                 url_absolute(target, request_url, href);
                 if (++redirects <= 5) {
                     if (was == GET_PAGE) str_copy(job_tab->current, target, URL_MAX);
+                    if (was == GET_XHR && code != 307 && code != 308 && !str_eq(cur.method, "HEAD")) {
+                        str_copy(cur.method, "GET", sizeof(cur.method));   /* come i browser: dopo 301/302/303 si chiede con GET */
+                        cur.len = 0;
+                    }
                     request_url_load(target);
                 } else fail(T("Troppi reindirizzamenti", "Too many redirects"));
                 return;
@@ -591,7 +656,16 @@ static void finish(void)
     }
 
     job = GET_PAGE;
-    if (was == GET_FILE) {
+    if (was == GET_XHR) {
+        if (cur_active) {
+            int id = cur.id;
+            req_free(&cur);
+            cur_active = 0;
+            js_page_response(id, code, page, (int)(body - page) - 4, body, n, request_url);
+        }
+    } else if (was == GET_MODULE) {
+        js_module_arrived(module_url, body, n, code >= 200 && code < 300);
+    } else if (was == GET_FILE) {
         if (file_done) file_done(code == 200, (u8 *)body, n);
     } else if (was == GET_IMAGE) {
         Image *im = &job_tab->doc.images[image_job];
@@ -663,32 +737,75 @@ static void request_url_load(const char *url)
     if (*p == '?') append(path, p, URL_MAX);
     for (n = 0; path[n]; n++) if (path[n] == '#') path[n] = 0;
 
-    request[0] = 0;
-    append(request, post_len ? "POST " : "GET ", sizeof(request));
-    append(request, path, sizeof(request));
-    append(request, " HTTP/1.0\r\nHost: ", sizeof(request));
-    append(request, host, sizeof(request));
-    append(request, "\r\nUser-Agent: TiglioOS/0.12 (hobby OS)\r\nAccept: text/html,image/png,image/jpeg,*/*\r\n", sizeof(request));
-    if (job == GET_PAGE || job == GET_FILE) {
-        static char cookies[4096];
-        cookie_header(cookies, sizeof(cookies));
-        if (cookies[0]) {
-            append(request, "Cookie: ", sizeof(request));
-            append(request, cookies, sizeof(request));
+    {
+        const char *method = post_len ? "POST" : "GET", *body = post_body;
+        int blen = post_len, i;
+        if (job == GET_XHR && cur_active) { method = cur.method; body = (const char *)cur.body; blen = cur.len; }
+        request[0] = 0;
+        append(request, method, sizeof(request));
+        append(request, " ", sizeof(request));
+        append(request, path, sizeof(request));
+        append(request, " HTTP/1.0\r\nHost: ", sizeof(request));
+        append(request, host, sizeof(request));
+        append(request, "\r\nUser-Agent: TiglioOS/0.12 (hobby OS)\r\n", sizeof(request));
+        if (job == GET_XHR && cur_active) {
+            /* intestazioni dello script, tranne quelle che decide il browser */
+            static const char *const forbidden[] = {"host:", "cookie:", "content-length:", "connection:", "user-agent:", "transfer-encoding:",
+                                                    "accept-encoding:", "origin:", "referer:", "keep-alive:", "te:", "upgrade:", "trailer:"};
+            const char *h = cur.headers ? cur.headers : "";
+            char line[1024], origin[URL_MAX];
+            int has_accept = 0;
+            while (*h) {
+                int k = 0, f, bad = 0;
+                while (*h && *h != '\n' && k < (int)sizeof(line) - 3) { if (*h != '\r') line[k++] = *h; h++; }
+                while (*h && *h != '\n') h++;
+                if (*h) h++;
+                line[k] = 0;
+                if (k < 3) continue;
+                for (f = 0; f < (int)(sizeof(forbidden) / sizeof(forbidden[0])); f++) if (starts(line, forbidden[f])) bad = 1;
+                if (starts(line, "proxy-") || starts(line, "sec-")) bad = 1;
+                if (bad) continue;
+                if (starts(line, "accept:")) has_accept = 1;
+                if (str_len(request) + k + 4 >= (int)sizeof(request) - REQ_BODY_MAX - 512) break;
+                append(request, line, sizeof(request));
+                append(request, "\r\n", sizeof(request));
+            }
+            if (!has_accept) append(request, "Accept: */*\r\n", sizeof(request));
+            str_copy(origin, web_page_url(), URL_MAX);              /* Origin: schema e sito della pagina */
+            for (i = 0; origin[i] && origin[i] != ':'; i++) ;
+            if (origin[i] == ':' && origin[i + 1] == '/' && origin[i + 2] == '/') {
+                for (i += 3; origin[i] && origin[i] != '/' && origin[i] != '?' && origin[i] != '#'; i++) ;
+                origin[i] = 0;
+                append(request, "Origin: ", sizeof(request));
+                append(request, origin, sizeof(request));
+                append(request, "\r\n", sizeof(request));
+            }
+        } else append(request, "Accept: text/html,image/png,image/jpeg,*/*\r\n", sizeof(request));
+        if (job == GET_PAGE || job == GET_FILE || (job == GET_XHR && same_site(host))) {
+            static char cookies[4096];
+            cookie_header(cookies, sizeof(cookies));
+            if (cookies[0]) {
+                append(request, "Cookie: ", sizeof(request));
+                append(request, cookies, sizeof(request));
+                append(request, "\r\n", sizeof(request));
+            }
+        }
+        if (post_len && job != GET_XHR) append(request, "Content-Type: application/x-www-form-urlencoded\r\n", sizeof(request));
+        if (blen > 0 || str_eq(method, "POST") || str_eq(method, "PUT") || str_eq(method, "PATCH")) {
+            char num[16];
+            str_num(num, (u64)blen, 1);
+            append(request, "Content-Length: ", sizeof(request));
+            append(request, num, sizeof(request));
             append(request, "\r\n", sizeof(request));
         }
+        append(request, "Connection: close\r\n\r\n", sizeof(request));
+        request_len = str_len(request);
+        if (blen > 0 && request_len + blen <= (int)sizeof(request)) {
+            memcpy(request + request_len, body, blen);
+            request_len += blen;
+        }
     }
-    if (post_len) {
-        char num[16];
-        str_num(num, post_len, 1);
-        append(request, "Content-Type: application/x-www-form-urlencoded\r\nContent-Length: ", sizeof(request));
-        append(request, num, sizeof(request));
-        append(request, "\r\n", sizeof(request));
-    }
-    append(request, "Connection: close\r\n\r\n", sizeof(request));
-    if (post_len) append(request, post_body, sizeof(request));
     post_len = 0;                                   /* un reindirizzamento dopo l'invio si apre con GET */
-    request_len = str_len(request);
     page_len = 0;
 
     if (!net_ip()) { fail(T("La rete non e' pronta", "The network is not ready")); return; }
@@ -791,6 +908,47 @@ static void next_image(void)
         }
 }
 
+/* la prossima richiesta di fetch/XMLHttpRequest */
+static void next_request(void)
+{
+    int i;
+    if (!req_count || !script_tab || !net_ip() || state != IDLE || job != GET_PAGE) return;
+    cur = reqs[0];
+    cur_active = 1;
+    for (i = 1; i < req_count; i++) reqs[i - 1] = reqs[i];
+    req_count--;
+    job = GET_XHR;
+    job_tab = script_tab;
+    redirects = 0;
+    request_url_load(cur.url);
+}
+
+int web_request(int id, const char *method, const char *url, const char *headers, const u8 *body, int len)
+{
+    Req *r;
+    int i;
+    if (req_count >= MAX_REQ || len < 0 || len > REQ_BODY_MAX || !script_tab) return 0;
+    if (!starts(url, "http://") && !starts(url, "https://")) return 0;
+    r = &reqs[req_count];
+    memset(r, 0, sizeof(*r));
+    r->id = id;
+    str_copy(r->method, method[0] ? method : "GET", sizeof(r->method));
+    for (i = 0; r->method[i]; i++) {
+        char c = r->method[i];
+        if (c >= 'a' && c <= 'z') r->method[i] = (char)(c - 32);
+        else if (!(c >= 'A' && c <= 'Z')) { r->method[i] = 0; break; }      /* niente spazi o a-capo nel metodo */
+    }
+    if (!r->method[0]) str_copy(r->method, "GET", sizeof(r->method));
+    r->url = text_dup(url);
+    r->headers = text_dup(headers ? headers : "");
+    if (len) { r->body = kmalloc((u64)len); if (r->body) memcpy(r->body, body, len); }
+    if (!r->url || !r->headers || (len && !r->body)) { req_free(r); return 0; }
+    for (i = 0; r->url[i]; i++) if ((u8)r->url[i] <= ' ') { req_free(r); return 0; }
+    r->len = len;
+    req_count++;
+    return 1;
+}
+
 void web_poll(void)
 {
     u32 ip;
@@ -807,7 +965,19 @@ void web_poll(void)
             else if (out_acked < out_sent) { out_sent = out_acked; send_queued(); }
         }
     } else {
-        if (script_tab && script_next < script_count) scripts_run();
+        const char *mu = js_module_wanted();
+        if (mu) {
+            if (!net_ip()) js_module_arrived(mu, 0, 0, 0);
+            else {
+                str_copy(module_url, mu, URL_MAX);
+                job = GET_MODULE;
+                job_tab = script_tab ? script_tab : tab;
+                redirects = 0;
+                request_url_load(module_url);
+            }
+        }
+        if (state == IDLE && script_tab && (script_next < script_count || !script_ready)) scripts_run();
+        if (state == IDLE) next_request();
         if (state == IDLE) next_image();
     }
     js_poll();

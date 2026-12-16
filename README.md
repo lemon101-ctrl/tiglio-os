@@ -35,12 +35,15 @@ images are decoded by stb_image, and JavaScript runs on QuickJS-ng (with maths f
 It shows text, links, images and much of a page's style, in up to 4 tabs, and it fills
 and sends forms and keeps cookies in memory until the computer is switched off.
 
-Page scripts run with a basic DOM (`document`, elements, events, timers, `localStorage`
-in memory): simple sites and libraries like jQuery work. Not yet there: `fetch` and
-`XMLHttpRequest`, modules (`type="module"`), canvas, SVG and WebP. The font only covers
-Western European letters. Big web apps (YouTube, Gmail, Google search) still do not work,
-and sites behind a browser check such as Cloudflare's will not open. In the terminal,
-`js CODE` runs JavaScript and `jslog` shows the pages' console. It speaks TLS 1.2, so a site that requires TLS 1.3 will
+Page scripts run with a DOM (`document`, elements, events, timers, `localStorage`
+in memory), `fetch` and `XMLHttpRequest`, modules (`type="module"`, `import()` and import
+maps), a 2D canvas, `TextEncoder`, `Blob`, `FormData`, `URL` and `crypto.getRandomValues`:
+simple sites and libraries like jQuery and Preact work. Requests go one at a time, and a
+script only gets cookies from its own site. Not yet there: WebSocket, workers, canvas
+gradients and clipping, SVG and WebP. The font only covers Western European letters.
+Big web apps (YouTube, Gmail, Google search) still do not work, and sites behind a browser
+check such as Cloudflare's will not open. In the terminal, `js CODE` runs JavaScript,
+`jsp CODE` runs it inside the open page and `jslog` shows the pages' console. It speaks TLS 1.2, so a site that requires TLS 1.3 will
 not open. A page with a bad certificate is not opened. Images load one at a time.
 
 Searches go to [DuckDuckGo](https://duckduckgo.com), which sees what you search under its

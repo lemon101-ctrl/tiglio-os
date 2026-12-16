@@ -1842,9 +1842,9 @@ static void css_parse(const char *p, int len)
 static const char ua_css[] =
     "html,body,div,section,article,header,footer,nav,main,aside,form,fieldset,address,center,details,summary,figure,"
     "figcaption,blockquote,dl,dt,dd,hgroup,menu,p,pre,ul,ol,h1,h2,h3,h4,h5,h6,hr,caption,tbody,thead,tfoot,legend{display:block}"
-    "head,script,style,title,meta,link,template,base,option,datalist,area,param,source,track,dialog,video,audio,canvas,object,embed,map{display:none}"
+    "head,script,style,title,meta,link,template,base,option,datalist,area,param,source,track,dialog,video,audio,object,embed,map{display:none}"
     "table{display:table}tr{display:table-row}td,th{display:table-cell;padding:1px}li{display:list-item}"
-    "img,input,button,textarea,select{display:inline-block}"
+    "img,canvas,input,button,textarea,select{display:inline-block}"
     "html{color:#000}body{margin:8px}"
     "h1{font-size:32px;font-weight:bold;margin:21px 0}h2{font-size:24px;font-weight:bold;margin:20px 0}"
     "h3{font-size:19px;font-weight:bold;margin:19px 0}h4{font-size:16px;font-weight:bold;margin:21px 0}"

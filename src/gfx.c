@@ -6,13 +6,25 @@
 #define MAX_PIXELS (1280 * 800)
 #define MAX_HITS 400
 
-static u32 back[MAX_PIXELS], wall[MAX_PIXELS];
+static u32 screen_back[MAX_PIXELS], wall[MAX_PIXELS];
+static u32 *back = screen_back;          /* dove si disegna: lo schermo o un canvas */
+static int stride, target_h;
+
+/* Disegna in un buffer (il canvas di una pagina) invece che sullo schermo; buf 0 torna allo schermo. */
+void gfx_clip_off(void);
+void gfx_target(u32 *buf, int w, int h)
+{
+    back = buf ? buf : screen_back;
+    stride = buf ? w : screen_w;
+    target_h = h;
+    gfx_clip_off();
+}
 static u32 *front;
 static int pitch, swap_rb, wall_theme = -1;
 static int cx0, cy0, cx1, cy1;          /* ritaglio */
 int screen_w, screen_h;
 
-void gfx_clip_off(void) { cx0 = cy0 = 0; cx1 = screen_w; cy1 = screen_h; }
+void gfx_clip_off(void) { cx0 = cy0 = 0; cx1 = back == screen_back ? screen_w : stride; cy1 = back == screen_back ? screen_h : target_h; }
 
 void gfx_clip(int x, int y, int w, int h)
 {
@@ -30,6 +42,7 @@ void gfx_init(BootInfo *bi)
     swap_rb = bi->rgb;
     screen_w = bi->width > 1280 ? 1280 : bi->width;
     screen_h = bi->height > 800 ? 800 : bi->height;
+    stride = screen_w;
     gfx_clip_off();
 }
 
@@ -44,7 +57,7 @@ static void dot(int x, int y, u32 color, int a)
 {
     u32 *p;
     if (x < cx0 || y < cy0 || x >= cx1 || y >= cy1 || a <= 0) return;
-    p = back + y * screen_w + x;
+    p = back + y * stride + x;
     *p = a >= 255 ? color : mix(*p, color, a);
 }
 
@@ -55,7 +68,7 @@ static void span(int x, int y, int w, u32 color, int a)
     if (y < cy0 || y >= cy1) return;
     if (x < cx0) { w -= cx0 - x; x = cx0; }
     if (x + w > cx1) w = cx1 - x;
-    p = back + y * screen_w + x;
+    p = back + y * stride + x;
     if (a >= 255) for (i = 0; i < w; i++) p[i] = color;
     else for (i = 0; i < w; i++) p[i] = mix(p[i], color, a);
 }
@@ -274,7 +287,7 @@ void gfx_wallpaper(int theme)
             }
         wall_theme = theme;
     }
-    memcpy(back, wall, (u64)screen_w * screen_h * 4);
+    memcpy(screen_back, wall, (u64)screen_w * screen_h * 4);
 }
 
 /* ---------- zone cliccabili, registrate mentre si disegna ---------- */
@@ -334,7 +347,7 @@ void gfx_flip(void)
 {
     int i, j;
     for (j = 0; j < screen_h; j++) {
-        u32 *src = back + j * screen_w, *dst = front + j * pitch;
+        u32 *src = screen_back + j * screen_w, *dst = front + j * pitch;
         if (!swap_rb) memcpy(dst, src, (u64)screen_w * 4);
         else
             for (i = 0; i < screen_w; i++) {

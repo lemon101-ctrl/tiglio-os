@@ -133,8 +133,32 @@ int html_stylesheets(const char *p, const char *base, char urls[][URL_MAX], int 
     return n;
 }
 
+/* C'e' l'attributo senza valore (nomodule, async)? */
+static int has_flag(const char *tag, const char *end, const char *name)
+{
+    int n = str_len(name);
+    const char *p = tag;
+    while (p < end && *p != ' ' && *p != '\n' && *p != '\t') p++;
+    while (p < end) {
+        const char *key;
+        while (p < end && (*p == ' ' || *p == '\n' || *p == '\r' || *p == '\t' || *p == '/')) p++;
+        key = p;
+        while (p < end && *p != '=' && *p != ' ' && *p != '\n' && *p != '\t' && *p != '/') p++;
+        if (p - key == n && starts(key, name)) return 1;
+        if (p < end && *p == '=') {
+            char quote = 0;
+            p++;
+            if (*p == '"' || *p == '\'') quote = *p++;
+            while (p < end && (quote ? *p != quote : *p != ' ' && *p != '\n' && *p != '\t')) p++;
+            if (quote && p < end) p++;
+        }
+    }
+    return 0;
+}
+
 /* <script>: in ordine, quelli esterni con l'indirizzo, quelli nella pagina con posizione e lunghezza del codice.
-   Solo JavaScript classico: i moduli (type=module) e i dati (JSON, modelli) restano fuori. */
+   JavaScript classico, moduli (type=module) e mappe degli import; i dati (JSON, modelli) restano fuori,
+   e anche gli script nomodule, che servono solo ai browser senza moduli. */
 int html_scripts(const char *html, const char *base, HtmlScript *out, int max)
 {
     const char *p = html;
@@ -148,13 +172,20 @@ int html_scripts(const char *html, const char *base, HtmlScript *out, int max)
             if (!*end) break;
             code = end + 1;
             for (q = code; *q && !(q[0] == '<' && q[1] == '/' && starts(q + 2, "script")); q++) ;
-            if (!type[0] || starts(type, "text/javascript") || starts(type, "application/javascript") ||
-                starts(type, "text/ecmascript") || starts(type, "application/x-javascript")) {
+            {
+                int kind = -1;
+                if (!type[0] || starts(type, "text/javascript") || starts(type, "application/javascript") ||
+                    starts(type, "text/ecmascript") || starts(type, "application/x-javascript"))
+                    kind = has_flag(p + 1, end, "nomodule") ? -1 : 0;
+                else if (str_eq(type, "module")) kind = 1;
+                else if (str_eq(type, "importmap")) kind = 2;
+                if (kind < 0) { p = *q ? q : q - 1; continue; }
                 HtmlScript *s = &out[n];
+                s->kind = (u8)kind;
                 s->src[0] = 0;
                 s->at = (int)(code - html);
                 s->len = (int)(q - code);
-                if (attribute(p + 1, end, "src", src, URL_MAX) && src[0]) { url_absolute(s->src, base, src); s->len = 0; }
+                if (kind != 2 && attribute(p + 1, end, "src", src, URL_MAX) && src[0]) { url_absolute(s->src, base, src); s->len = 0; }
                 if (s->src[0] || s->len > 0) n++;
             }
             p = *q ? q : q - 1;
@@ -368,6 +399,26 @@ static int register_image(const char *url)
     return D->image_count++;
 }
 
+/* <canvas>: un'immagine trasparente in cui disegnano gli script (js.c) */
+int canvas_new(int w, int h)
+{
+    Image *im;
+    if (w < 1) w = 1;
+    if (h < 1) h = 1;
+    if (w > 2048) w = 2048;
+    if (h > 2048) h = 2048;
+    if (D->image_count >= MAX_IMAGES) return -1;
+    im = &D->images[D->image_count];
+    im->pixels = kmalloc((u64)w * h * 4);
+    if (!im->pixels) return -1;
+    memset(im->pixels, 0, (u64)w * h * 4);
+    str_copy(im->url, "canvas:", URL_MAX);
+    im->tried = 1;
+    im->w = w;
+    im->h = h;
+    return D->image_count++;
+}
+
 static int number(const char *s)
 {
     int v = 0;
@@ -495,6 +546,15 @@ static void open_element(const char *tag, const char *end, const char *base, int
     N[n].tag = (u8)tg;
     N[n].tagh = hash_name(name, nl, 1);
     N[n].tname = pool_str(name, nl);
+    if (ieq(name, nl, "canvas")) {                              /* si mostra come un'immagine */
+        int cw = attribute(tag, end, "width", value, 12) ? number(value) : 300, ch = attribute(tag, end, "height", value, 12) ? number(value) : 150;
+        N[n].tag = T_IMG;
+        tg = T_OTHER;                                           /* niente regole delle immagini qui sotto */
+        N[n].img = (short)canvas_new(cw > 0 ? cw : 300, ch > 0 ? ch : 150);
+        N[n].wattr = (short)(cw > 0 ? cw : 300);
+        N[n].hattr = (short)(ch > 0 ? ch : 150);
+        if (N[n].img < 0) N[n].st.display = D_NONE;
+    }
 
     attribute(tag, end, "class", cls, sizeof(cls));
     for (q = cls; *q;) {
@@ -900,6 +960,12 @@ int dom_new_element(const char *name)
     N[n].tag = (u8)tag_id(low, nl);
     N[n].tagh = hash_name(low, nl, 1);
     N[n].tname = pool_str(low, nl);
+    if (str_eq(low, "canvas")) {
+        N[n].tag = T_IMG;
+        N[n].img = (short)canvas_new(300, 150);
+        N[n].wattr = 300;
+        N[n].hattr = 150;
+    }
     return n;
 }
 

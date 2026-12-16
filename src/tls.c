@@ -116,3 +116,22 @@ void sha256_hex(const void *data, int len, char *out)
     }
     out[64] = 0;
 }
+
+/* Byte casuali per crypto.getRandomValues: dal processore, se puo'. */
+void tls_random(u8 *out, int n)
+{
+    static unsigned __int64 mix = 0x9E3779B97F4A7C15ull;
+    int info[4], has, i;
+    __cpuid(info, 1);
+    has = (info[2] & (1 << 30)) != 0;
+    for (i = 0; i < n; i++) {
+        unsigned __int64 v = 0;
+        int tries;
+        if (!(i & 7)) {
+            for (tries = 0; has && tries < 20 && !_rdrand64_step(&v); tries++) ;
+            mix ^= v ^ __rdtsc();
+            mix ^= mix << 13; mix ^= mix >> 7; mix ^= mix << 17;
+        }
+        out[i] = (u8)(mix >> ((i & 7) * 8));
+    }
+}

@@ -140,12 +140,18 @@ void web_receive(u32 from, const u8 *p, int len)
         last_activity = ticks;
         retry_at = ticks + 100;
         if (secure) tls_pump(0, 0);
-        else queue(request, request_len);
+        else request_done = queue(request, request_len);
         send_queued();
         return;
     }
     confirmed = get32(p + 8) - out_base;
-    if ((flags & 0x10) && confirmed <= (u32)out_len && (int)confirmed > out_acked) out_acked = (int)confirmed;
+    if ((flags & 0x10) && confirmed <= (u32)out_len && (int)confirmed > out_acked) {
+        out_acked = (int)confirmed;
+        /* richieste lunghe (fetch con un corpo): il resto parte man mano che il sito conferma */
+        if (!secure && request_done < request_len && out_acked == out_len) request_done += queue(request + request_done, request_len - request_done);
+        else if (secure && state == TRANSFER) tls_pump(0, 0);
+        send_queued();
+    }
     if (seq != rcv_next) { segment(0x10, out_base + out_sent, 0, 0); return; }
     if (size) {
         rcv_next += size;

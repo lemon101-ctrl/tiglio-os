@@ -38309,7 +38309,7 @@ static JSValue __JS_EvalInternal(JSContext *ctx, JSValueConst this_obj,
     /* Could add a flag to avoid resolution if necessary */
     if (m) {
         m->func_obj = fun_obj;
-        if (js_resolve_module(ctx, m) < 0)
+        if (!(flags & JS_EVAL_FLAG_NO_RESOLVE) && js_resolve_module(ctx, m) < 0)
             goto fail1;
         fun_obj = JS_NewModuleValue(ctx, m);
     }
@@ -65029,3 +65029,13 @@ uintptr_t js_std_cmd(int cmd, ...) {
 #undef malloc
 #undef free
 #undef realloc
+
+#if defined(TIGLIO_JS)
+/* Tiglio: l'i-esimo modulo che un modulo compilato importa, per scaricarlo prima di eseguirlo */
+int JS_TiglioModuleRequest(JSContext *ctx, JSModuleDef *m, int i, char *buf, int size)
+{
+    if (!m || i < 0 || i >= m->req_module_entries_count) return 0;
+    JS_AtomGetStr(ctx, buf, size, m->req_module_entries[i].module_name);
+    return 1;
+}
+#endif

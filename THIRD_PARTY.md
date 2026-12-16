@@ -28,7 +28,9 @@ Unmodified.
 | musl 1.2.5 maths functions | `third_party/quickjs/libm` | Rich Felker and the musl contributors, https://musl.libc.org | MIT, see `third_party/quickjs/libm/COPYRIGHT.musl` |
 
 Small changes for Tiglio are marked `TIGLIO_JS` in `cutils.h` and `quickjs.c` (no threads,
-no Windows headers, UTC clock), and `libm.h` no longer includes musl's internal headers.
+no Windows headers, UTC clock, a function that lists a module's imports, and the
+`JS_EVAL_FLAG_NO_RESOLVE` flag in `quickjs.h` so modules can be compiled before their
+imports have been downloaded), and `libm.h` no longer includes musl's internal headers.
 `compat/`, `jslibc.c` and `jschk.asm` are ours (MIT).
 
 ## Fonts (third_party/fonts)
