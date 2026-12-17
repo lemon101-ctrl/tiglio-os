@@ -12,7 +12,7 @@ function Invoke-VBox { & $vbox @args; if ($LASTEXITCODE) { throw "VBoxManage ha 
 $exists = (& $vbox list vms) -match "^`"$vm`""
 if (-not $exists) {
     Invoke-VBox createvm --name $vm --ostype Other_64 --basefolder "$root\build\vm" --register
-    Invoke-VBox modifyvm $vm --firmware efi --memory 256 --vram 32 --graphicscontroller vmsvga --ioapic on --mouse ps2 --keyboard ps2 --nic1 none
+    Invoke-VBox modifyvm $vm --firmware efi --memory 1024 --vram 32 --graphicscontroller vmsvga --ioapic on --mouse ps2 --keyboard ps2 --nic1 none
     Invoke-VBox storagectl $vm --name SATA --add sata --portcount 1
 } else {
     if ((& $vbox list runningvms) -match "^`"$vm`"") { Invoke-VBox controlvm $vm poweroff; Start-Sleep 2 }
@@ -24,6 +24,9 @@ if (-not $exists) {
 if (Test-Path $disk) { Remove-Item $disk }
 Invoke-VBox convertfromraw "$root\build\tiglio.img" $disk --format VDI
 Invoke-VBox storageattach $vm --storagectl SATA --port 0 --device 0 --type hdd --medium $disk
+# Il browser apre siti moderni con script di molti MB: almeno 1 GB di memoria
+$mem = (& $vbox showvminfo $vm --machinereadable | Select-String '^memory=(\d+)').Matches
+if ($mem -and [int]$mem[0].Groups[1].Value -lt 1024) { Invoke-VBox modifyvm $vm --memory 1024 }
 # Scheda di rete virtuale Intel, collegata alla rete del PC tramite NAT
 Invoke-VBox modifyvm $vm --nic1 nat --nictype1 82540EM
 # Scheda audio Intel HD Audio, collegata alle casse del PC

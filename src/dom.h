@@ -24,6 +24,10 @@ typedef struct {
     signed char gcs, gce, grs, gre;     /* grid-column / grid-row: inizio e fine (negativi dal fondo), 0 auto */
     u8 gcspan, grspan;                  /* span N */
     u32 garea;                          /* grid-area: nome dell'area */
+    Len inset[4];                       /* top right bottom left (k 0: auto) */
+    u8 pos;                             /* 0 static, 1 relative, 2 absolute, 3 fixed, 4 sticky */
+    u8 clipz;                           /* clip: rect(...) o clip-path: inset(50%): testo solo per i lettori di schermo */
+    u8 zneg;                            /* z-index negativo: sta dietro al contenuto */
 } Style;
 
 /* grid-template-areas: righe x colonne di nomi (0 = cella vuota) */

@@ -25,7 +25,21 @@ static void shift_items(int i0, int i1, int dy);
 static int mc_children(int n, int cap);
 static void walk(Flow *f, int n);
 
-static int gone(const Style *s) { return s->display == D_NONE || s->gone || s->vis || s->faded; }
+static int hidden(const Style *s) { return s->display == D_NONE || s->gone || s->vis || s->faded; }
+static int gone(const Style *s) { return hidden(s) || s->pos == 2; }   /* i posizionati non occupano posto nel flusso */
+static int is_abs(const Style *s) { return s->pos == 2 && !hidden(s); }
+
+/* elementi position: absolute in attesa del loro contenitore posizionato */
+#define ABS_MAX 512
+static int abs_node[ABS_MAX], abs_sx[ABS_MAX], abs_sy[ABS_MAX], abs_n;
+static void abs_push(int c, int sx, int sy)
+{
+    if (abs_n >= ABS_MAX) return;
+    abs_node[abs_n] = c;
+    abs_sx[abs_n] = sx;
+    abs_sy[abs_n] = sy;
+    abs_n++;
+}
 static int inline_level(int d) { return d == D_INLINE || d == D_IBLOCK || d == D_IFLEX || d == D_IGRID; }
 static int imax(int a, int b) { return a > b ? a : b; }
 static int imin(int a, int b) { return a < b ? a : b; }
@@ -658,7 +672,7 @@ static int is_bfc(int n)
     const Style *st = &N[n].st;
     int d = st->display, pd = N[n].parent ? N[N[n].parent].st.display : D_BLOCK;
     if (n <= 1 || N[n].tag == T_HTML || N[n].tag == T_BODY || N[n].tag == T_TD || N[n].tag == T_TH) return 1;
-    if (st->flt || st->bfc) return 1;
+    if (st->flt || st->bfc || st->pos == 2) return 1;
     if (d != D_BLOCK && d != D_LI) return 1;
     return pd == D_FLEX || pd == D_IFLEX || pd == D_GRID || pd == D_IGRID || pd == D_ROW;
 }
@@ -700,6 +714,7 @@ static void walk(Flow *f, int n)
         Style *st = &nd->st;
         if (D->count >= MAX_ITEMS - 32) return;
         if (nd->kind == K_TEXT) { flow_text(f, c); continue; }
+        if (is_abs(st)) { abs_push(c, f->open ? f->lx + f->cx : f->x0, f->y); continue; }
         if (gone(st)) continue;
         if (nd->tag == T_BR) { br_line(f, &N[n].st); continue; }
         if (st->flt) {
@@ -974,7 +989,8 @@ static int layout_flex(int n, int x, int y, int w)
                 continue;
             }
             if (!gone(&N[c].st) && N[c].st.contents && N[c].first && sd < 8) { stack[sd++] = c; c = N[c].first; continue; }
-            if (!gone(&N[c].st)) kid[nk++] = c;
+            if (is_abs(&N[c].st)) abs_push(c, x, y);
+            else if (!gone(&N[c].st)) kid[nk++] = c;
             c = N[c].next;
         }
     }
@@ -1108,6 +1124,52 @@ static int layout_table(int n, int x, int y, int w)
 
 /* ---------- blocchi ---------- */
 
+static int set(Len l) { return l.k == 1 || l.k == 2 || l.k == 4; }
+
+/* mette un elemento assoluto nel riquadro (cx, cy, cw, ch) del suo contenitore; sx, sy: dove sarebbe stato nel flusso */
+static void rev_items(int a, int b)
+{
+    while (a < --b) { Item t = D->items[a]; D->items[a] = D->items[b]; D->items[b] = t; a++; }
+}
+static void place_abs(int c, int sx, int sy, int cx, int cy, int cw, int ch, int under)
+{
+    Style *st = &N[c].st;
+    int hasT = set(st->inset[0]), hasR = set(st->inset[1]), hasB = set(st->inset[2]), hasL = set(st->inset[3]);
+    int T = hasT ? len_px(st->inset[0], ch) : 0, R = hasR ? len_px(st->inset[1], cw) : 0;
+    int B = hasB ? len_px(st->inset[2], ch) : 0, L = hasL ? len_px(st->inset[3], cw) : 0;
+    int ow, xx, yy, i0, h, save_mb = last_mb;
+    int extra = st->padding[1] + st->padding[3] + st->border[1] + st->border[3];
+    if (st->clipz || st->zneg) return;                              /* solo per lettori di schermo, o dietro al contenuto */
+    if ((hasL && L < -500) || (hasT && T < -500) || (hasR && R < -500 && !hasL)) return;   /* spostato fuori dallo schermo */
+    if ((st->width.k == 1 && st->width.v <= 1) || (st->height.k == 1 && st->height.v <= 1 && !N[c].first)) return;
+    if (set(st->width)) {
+        ow = len_px(st->width, cw) + (st->bsize ? 0 : extra) + st->margin[1] + st->margin[3];
+    } else if (hasL && hasR) ow = cw - L - R;
+    else {
+        int room = cw - (hasL ? L : 0) - (hasR ? R : 0);
+        ow = outer_mc(c, room > 0 ? room : cw);
+        if (room > 0 && ow > room) ow = room;
+    }
+    if (ow < 0) ow = 0;
+    if (hasL && hasR && set(st->width) && st->mauto_l && st->mauto_r) xx = cx + L + (cw - L - R - ow) / 2;
+    else if (hasL) xx = cx + L;
+    else if (hasR) xx = cx + cw - R - ow;
+    else xx = sx;
+    yy = hasT ? cy + T : sy;
+    i0 = D->count;
+    h = layout_block(c, xx, yy, ow, ow, 0);
+    if (!hasT && hasB) shift_items(i0, D->count, cy + ch - B - h - yy);
+    /* sfondi e velature grandi quanto il contenitore: in Chrome il contenuto posizionato ci sta sopra.
+       Qui si disegnano prima del resto del contenitore, cosi' non coprono il testo. */
+    if (under >= 0 && under < i0 && D->count > i0 && (long long)ow * h * 10 >= (long long)cw * ch * 6 && cw > 0 && ch > 0) {
+        int i1 = D->count;
+        rev_items(under, i0);
+        rev_items(i0, i1);
+        rev_items(under, i1);
+    }
+    last_mb = save_mb;
+}
+
 static int layout_block(int n, int x, int y, int w, int ow, int *bgi_out)
 {
     Node *nd = &N[n];
@@ -1116,7 +1178,7 @@ static int layout_block(int n, int x, int y, int w, int ow, int *bgi_out)
     int pt = st->padding[0], pr = st->padding[1], pb = st->padding[2], pl = st->padding[3];
     int bt = st->border[0], br = st->border[1], bb = st->border[2], bl = st->border[3];
     int extra = pl + pr + bl + br, aw, bw, cw, bx, rect = -1, inner_x, inner_y, h, total, trail = 0, d = st->display;
-    int save_link = cur_link, save_node = cur_node;
+    int save_link = cur_link, save_node = cur_node, abs0 = abs_n, i_start = D->count;
     u32 save_under = cur_under;
 
     cur_node = n;
@@ -1225,6 +1287,22 @@ static int layout_block(int n, int x, int y, int w, int ow, int *bgi_out)
         if (total < hh) total = hh;
     }
     if (rect >= 0) D->items[rect].h = total;
+    if ((st->pos == 1 || st->pos == 2 || st->pos == 4 || n == 1) && abs_n > abs0) {   /* contenitore posizionato: tocca ai suoi assoluti */
+        int k, j, cnt = abs_n;
+        for (k = abs0; k < cnt; k++) {
+            for (j = abs0; j < k && abs_node[j] != abs_node[k]; j++) ;
+            if (j < k || D->count >= MAX_ITEMS - 64) continue;
+            place_abs(abs_node[k], abs_sx[k], abs_sy[k], bx + bl, y + bt, bw - bl - br, total - bt - bb, i_start + (rect >= 0));
+        }
+        abs_n = abs0;
+    }
+    if (st->pos == 1) {                                 /* relative: si sposta senza toccare gli altri */
+        int dx = set(st->inset[3]) ? len_px(st->inset[3], w) : set(st->inset[1]) ? -len_px(st->inset[1], w) : 0;
+        int dy = set(st->inset[0]) ? len_px(st->inset[0], 0) : set(st->inset[2]) ? -len_px(st->inset[2], 0) : 0;
+        int i;
+        if (dx > -2000 && dx < 2000 && dy > -2000 && dy < 2000 && (dx || dy))
+            for (i = i_start; i < D->count; i++) { D->items[i].x += dx; D->items[i].y += dy; }
+    }
     cur_under = save_under;
     cur_link = save_link;
     cur_node = save_node;
@@ -1249,6 +1327,7 @@ void layout_root(Doc *d, int width)
     cur_link = 0;
     arena_top = 0;
     deco_n = 0;
+    abs_n = 0;
     cur_under = d->page_bg;
     d->height = layout_block(1, 0, 0, width, -1, 0);
 }

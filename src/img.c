@@ -78,3 +78,17 @@ u32 *img_load(const unsigned char *data, int len, int max_w, int max_h, int *out
     *out_h = dh;
     return out;
 }
+
+/* Pagine compresse (Content-Encoding: gzip o deflate): lo stesso decompressore dei PNG.
+   Ritorna i byte scritti in out, -1 se i dati sono rovinati o non ci stanno. */
+int inflate_body(const unsigned char *in, int n, unsigned char *out, int max, int zlib_header)
+{
+    stbi__zbuf a;
+    int ok, got;
+    a.zbuffer = (stbi_uc *)in;
+    a.zbuffer_end = (stbi_uc *)in + n;
+    ok = stbi__do_zlib(&a, (char *)out, max, 0, zlib_header);
+    got = (int)(a.zout - a.zout_start);
+    if (ok) return got;
+    return zlib_header < 0 ? -1 : -2 - got;     /* scaricamento interrotto: -2 - quanto si e' potuto leggere */
+}

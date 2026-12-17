@@ -71,7 +71,8 @@ void css_add_media(const char *css, int len, const char *media);
 void doc_build(Doc *d, const char *html, const char *base, int width);
 void doc_layout(Doc *d, int width);     /* rifa' l'impaginazione (nuova larghezza o immagini arrivate) */
 void url_absolute(char *to, const char *base, const char *href);
-typedef struct { char src[URL_MAX]; int at, len; u8 kind; } HtmlScript;      /* kind: 0 classico, 1 modulo, 2 importmap */
+typedef struct { char src[URL_MAX]; int at, len; u8 kind; char *data; } HtmlScript;      /* data: codice gia' decodificato da un src="data:..." */
+int  data_url_decode(const char *url, char *out, int max);   /* data:[tipo][;base64],... -> byte, -1 se non e' un data: */      /* kind: 0 classico, 1 modulo, 2 importmap */
 int  html_scripts(const char *html, const char *base, HtmlScript *out, int max);
 
 /* albero della pagina per JavaScript (html.c) */
@@ -102,6 +103,7 @@ void js_page_run(Doc *d, const char *code, int len, const char *name, int kind);
 int  js_modules_busy(void);                         /* un modulo aspetta i file che importa */
 const char *js_module_wanted(void);                 /* il prossimo modulo da scaricare, 0 nessuno */
 void js_module_arrived(const char *url, const char *body, int n, int ok);
+int  js_module_local(const char *url);       /* blob: e data: senza rete; 1 se l'ha gestito */
 void js_page_response(int id, int status, const char *head, int hlen, const char *body, int n, const char *url);
 const char *web_page_url(void);
 void web_ws_cookies(const char *host, const char *path, int secure, char *out, int max);

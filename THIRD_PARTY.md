@@ -16,7 +16,7 @@ time. Tiglio does not check revocation.
 
 | Part | Where | Author | License |
 |---|---|---|---|
-| stb_image 2.34, PNG/JPEG/GIF | `third_party/stb` | Sean Barrett and contributors, https://github.com/nothings/stb | public domain (or MIT), text at the end of the file |
+| stb_image 2.34, PNG/JPEG/GIF and gzip/deflate pages | `third_party/stb` | Sean Barrett and contributors, https://github.com/nothings/stb | public domain (or MIT), text at the end of the file |
 
 Unmodified.
 

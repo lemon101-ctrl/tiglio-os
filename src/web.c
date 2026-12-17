@@ -3,14 +3,20 @@
    SPDX-License-Identifier: MIT */
 #include "page.h"
 
-#define PAGE_MAX   (768 * 1024)
-#define WINDOW     16384
+/* Le pagine e gli script moderni pesano anche diversi MB: il buffer si prende alla prima richiesta. */
+#define PAGE_BIG   (12 * 1024 * 1024)
+#define PAGE_SMALL (1024 * 1024)
+#define PAGE_MAX   page_cap
+#define WINDOW     65535
+#define WSCALE     2
 #define MSS_OUT    1400
 #define MAX_TABS   4
 #define TAB_W      210
 #define MAX_SHEETS 24
 
-static char page[PAGE_MAX + 1];
+static char page_none[1];
+static char *page = page_none;
+static int page_cap;
 static int page_len;
 
 typedef struct {
@@ -65,7 +71,7 @@ static void append(char *dst, const char *src, int max)
 static void request_url_load(const char *url);
 const char *web_page_url(void);
 static void scripts_run(void);
-#define MAX_SCRIPTS 48
+#define MAX_SCRIPTS 200
 static HtmlScript scripts[MAX_SCRIPTS];
 static char *script_code[MAX_SCRIPTS];
 static int script_count, script_next, script_ready;
@@ -285,9 +291,16 @@ int web_cookie_count(void)
 
 void web_cookies_clear(void) { memset(jar, 0, sizeof(jar)); }
 
+int inflate_body(const u8 *in, int n, u8 *out, int max, int zlib_header);
+static void dlog(const char *a, const char *b)
+{
+    debug_log(a, str_len(a)); debug_log(" ", 1); debug_log(b, str_len(b)); debug_log("\n", 1);
+}
+
 static void fail(const char *why)
 {
     int was = job;
+    dlog("[web] FAIL", why); dlog("      url", request_url);
     state = IDLE;
     job = GET_PAGE;
     if (was == GET_FILE) { if (file_done) file_done(0, 0, 0); return; }
@@ -336,7 +349,15 @@ static void js_stop(void)
 }
 
 const char *web_page_url(void) { return script_tab ? script_tab->current : tab->current; }
-void web_navigate(const char *url) { str_copy(pending_nav, url, URL_MAX); }       /* dopo che lo script ha finito */
+static int pending_post = -1;                  /* dati da inviare con POST alla prossima navigazione, -1 nessuno */
+static char pending_body[4096];
+void web_navigate(const char *url) { str_copy(pending_nav, url, URL_MAX); pending_post = -1; }       /* dopo che lo script ha finito */
+void web_navigate_post(const char *url, const char *body)
+{
+    str_copy(pending_nav, url, URL_MAX);
+    str_copy(pending_body, body, sizeof(pending_body));
+    pending_post = str_len(pending_body);
+}
 
 /* esegue gli script pronti, in ordine; si ferma al primo esterno da scaricare */
 static void scripts_run(void)
@@ -380,7 +401,8 @@ static void show_page(void)
     script_count = html_scripts(html, job_tab->current, scripts, MAX_SCRIPTS);
     for (i = 0; i < script_count; i++) {
         script_code[i] = 0;
-        if (!scripts[i].src[0]) {
+        if (scripts[i].data) { script_code[i] = scripts[i].data; scripts[i].data = 0; }
+        else if (!scripts[i].src[0]) {
             script_code[i] = kmalloc((u64)scripts[i].len + 1);
             if (script_code[i]) { memcpy(script_code[i], html + scripts[i].at, scripts[i].len); script_code[i][scripts[i].len] = 0; }
         }
@@ -576,8 +598,16 @@ static void queue_imports(const char *b, int n)
     }
 }
 
+static u64 page_arrived, last_preview;
 static void next_sheet(void)
 {
+    /* molti fogli di stile e rete lenta: intanto si mostra la pagina con quelli gia' arrivati, come Chrome */
+    if (sheet_next < sheet_count && sheet_next > 0 && html && ticks - page_arrived > 250 && ticks - last_preview > 500) {
+        Doc *d = &job_tab->doc;
+        doc_clear(d);
+        doc_build(d, html, job_tab->current, view_width);
+        last_preview = ticks;
+    }
     if (sheet_next < sheet_count) {
         job = GET_SHEET;
         redirects = 0;
@@ -633,6 +663,7 @@ static void finish(void)
     }
     for (p = page; *p && *p != ' '; p++) ;
     for (i = 1; i <= 3 && p[i] >= '0' && p[i] <= '9'; i++) code = code * 10 + p[i] - '0';
+    { char t[24]; str_num(t, (u64)code, 1); append(t, was == GET_PAGE ? " page" : was == GET_SCRIPT ? " script" : was == GET_SHEET ? " css" : was == GET_IMAGE ? " img" : was == GET_XHR ? " xhr" : " other", sizeof(t)); dlog(t, request_url); }
     body[2] = 0;
     if (was == GET_PAGE || was == GET_FILE || (was == GET_XHR && same_site(host)))
         for (p = page; *p; p++)
@@ -642,6 +673,45 @@ static void finish(void)
     {                                           /* alcuni server mandano a pezzi anche a HTTP/1.0 */
         char te[32];
         if (header_get("transfer-encoding", te, sizeof(te)) && starts(te, "chunked")) n = dechunk(body, n);
+        if (header_get("content-encoding", te, sizeof(te)) && (starts(te, "gzip") || starts(te, "x-gzip") || starts(te, "deflate"))) {
+            int got = -1, size = 0, gz = te[0] != 'd';
+            const u8 *z = (const u8 *)body, *zend = z + n;
+            if (gz && n >= 18 && z[0] == 0x1f && z[1] == 0x8b && z[2] == 8) {
+                u8 fl = z[3];
+                size = zend[-4] | (zend[-3] << 8) | (zend[-2] << 16) | ((int)zend[-1] << 24);
+                z += 10;
+                if (fl & 4) { int x = z[0] | (z[1] << 8); z += 2 + x; }                 /* campo in piu' */
+                if (fl & 8) { while (z < zend && *z) z++; z++; }                        /* nome del file */
+                if (fl & 16) { while (z < zend && *z) z++; z++; }                       /* commento */
+                if (fl & 2) z += 2;
+            }
+            {
+                long long room = (long long)PAGE_MAX - (body - page) - 1;
+                if (size <= 0 || size > n * 1100LL + 4096 || size > room) {           /* coda mancante (download interrotto) o deflate */
+                    long long guess = (long long)n * 12 + 65536;
+                    size = (int)(guess < room ? guess : room);
+                }
+            }
+            if (size > 0 && z < zend) {
+                u8 *tmp = kmalloc((u64)size + 1);
+                if (tmp) {
+                    got = inflate_body(z, (int)(zend - z), tmp, size, !gz);
+                    if (got < 0 && !gz) got = inflate_body(z, (int)(zend - z), tmp, size, 0);   /* alcuni server mandano deflate senza intestazione */
+                    if (got <= -2 && gz && -2 - got > 0) got = -2 - got;                 /* pagina a meta': meglio di niente, come fa Chrome */
+                    if (got >= 0) { memcpy(body, tmp, got); n = got; body[n] = 0; page_len = (int)(body - page) + n; }
+                    kfree(tmp);
+                }
+            }
+            if (got < 0) {
+                char t[120], k[16];
+                str_copy(t, "[web] gzip non decompresso n=", sizeof(t)); str_num(k, (u64)n, 1); append(t, k, sizeof(t));
+                append(t, " size=", sizeof(t)); str_num(k, (u64)(unsigned)size, 1); append(t, k, sizeof(t));
+                append(t, " skip=", sizeof(t)); str_num(k, (u64)(z - (const u8 *)body), 1); append(t, k, sizeof(t));
+                append(t, " head=", sizeof(t)); for (k[0] = 0, size = 0; size < 4 && size < n; size++) { str_num(k, (u8)body[size], 1); append(t, k, sizeof(t)); append(t, ",", sizeof(t)); }
+                append(t, " te=", sizeof(t)); append(t, te, sizeof(t));
+                dlog(t, request_url);
+            }
+        }
     }
 
     if (code >= 300 && code < 400) {
@@ -719,6 +789,7 @@ static void finish(void)
         view_h = view_height;
         sheet_count = html_stylesheets(html, job_tab->current, sheets, MAX_SHEETS);
         sheet_next = 0;
+        page_arrived = last_preview = ticks;
         next_sheet();
     }
 }
@@ -809,6 +880,7 @@ static void request_url_load(const char *url)
             append(request, num, sizeof(request));
             append(request, "\r\n", sizeof(request));
         }
+        append(request, "Accept-Encoding: gzip, deflate\r\n", sizeof(request));   /* 5-8 volte meno byte da scaricare */
         append(request, "Connection: close\r\n\r\n", sizeof(request));
         request_len = str_len(request);
         if (blen > 0 && request_len + blen <= (int)sizeof(request)) {
@@ -818,6 +890,12 @@ static void request_url_load(const char *url)
     }
     post_len = 0;                                   /* un reindirizzamento dopo l'invio si apre con GET */
     page_len = 0;
+    if (!page_cap) {
+        char *b = kmalloc(PAGE_BIG + 1);
+        if (b) page_cap = PAGE_BIG; else if ((b = kmalloc(PAGE_SMALL + 1)) != 0) page_cap = PAGE_SMALL;
+        if (b) { page = b; page[0] = 0; }
+        else { fail(T("Memoria insufficiente", "Not enough memory")); return; }
+    }
 
     if (!net_ip()) { fail(T("La rete non e' pronta", "The network is not ready")); return; }
     if (net_parse_ip(host, &ip)) connect_to(ip);
@@ -978,7 +1056,8 @@ void web_poll(void)
     } else {
         const char *mu = js_module_wanted();
         if (mu) {
-            if (!net_ip()) js_module_arrived(mu, 0, 0, 0);
+            if (js_module_local(mu)) ;
+            else if (!net_ip()) js_module_arrived(mu, 0, 0, 0);
             else {
                 str_copy(module_url, mu, URL_MAX);
                 job = GET_MODULE;
@@ -998,6 +1077,12 @@ void web_poll(void)
         pending_nav[0] = 0;
         if (script_tab) tab = script_tab, tab_now = (int)(script_tab - tabs);
         str_copy(tab->previous, tab->current, URL_MAX);
+        if (pending_post >= 0) {
+            str_copy(post_body, pending_body, sizeof(post_body));
+            post_len = pending_post;
+            pending_post = -1;
+            redirects = 0;
+        }
         load(u);
     }
 }

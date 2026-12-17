@@ -4,7 +4,7 @@ A small operating system written from scratch, for learning and for fun.
 
 ![Tiglio OS 0.14: Tiglio Code](docs/history/0.14-code.jpg)
 
-**Status: early prototype (0.15).** It has only been tested in VirtualBox.
+**Status: early prototype (0.16).** It has only been tested in VirtualBox.
 
 *[Leggimi in italiano](README.it.md)* · **[What's new (changelog)](CHANGELOG.md)** · **[From 0.1 to today, with screenshots](docs/HISTORY.md)**
 
@@ -51,7 +51,10 @@ come from Noto, everything else (Chinese, Japanese, Korean, Arabic, Hebrew, Hind
 more) from GNU Unifont; Arabic letters are joined, right-to-left lines are reversed, and
 Chinese and Japanese lines wrap between characters. Not yet there: SVG, WebP, shared
 workers and emoji (characters past U+FFFF show as a box).
-Big web apps (YouTube, Gmail, Google search) still do not work, and sites behind a browser
+Since 0.16 pages arrive compressed and are laid out with absolute and relative positioning; scripts that the
+page adds itself also run, and custom elements, Shadow DOM, `Intl` and the full range of CSS selectors work. Wikipedia,
+DuckDuckGo, GitHub, Amazon and news sites open.
+Big web apps (YouTube, Reddit, Twitch, Gmail, Google search) still do not work, and sites behind a browser
 check such as Cloudflare's will not open. In the terminal, `js CODE` runs JavaScript,
 `jsp CODE` runs it inside the open page and `jslog` shows the pages' console. It speaks TLS 1.2, so a site that requires TLS 1.3 will
 not open. A page with a bad certificate is not opened. Images load one at a time.

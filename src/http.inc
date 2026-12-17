@@ -17,8 +17,8 @@ static u16 tcp_checksum(u32 src, u32 dst, const u8 *p, int n)
 
 static void segment(u8 flags, u32 seq, const char *data, int len)
 {
-    static u8 s[24 + MSS_OUT];
-    int head = flags & 2 ? 24 : 20;
+    static u8 s[28 + MSS_OUT];
+    int head = flags & 2 ? 28 : 20;
     memset(s, 0, head);
     put16(s, port);
     put16(s + 2, remote);
@@ -27,7 +27,10 @@ static void segment(u8 flags, u32 seq, const char *data, int len)
     s[12] = (u8)((head / 4) << 4);
     s[13] = flags;
     put16(s + 14, WINDOW);
-    if (flags & 2) { s[20] = 2; s[21] = 4; put16(s + 22, 1460); }   /* MSS */
+    if (flags & 2) {
+        s[20] = 2; s[21] = 4; put16(s + 22, 1460);                  /* MSS */
+        s[24] = 1; s[25] = 3; s[26] = 3; s[27] = WSCALE;            /* finestra x4: fino a 256 KB in viaggio */
+    }
     if (len) memcpy(s + head, data, len);
     put16(s + 16, tcp_checksum(net_ip(), peer, s, head + len));
     net_send_tcp(peer, s, head + len);
@@ -97,6 +100,45 @@ static void tls_pump(const u8 *in, int n)
     }
 }
 
+/* La risposta e' arrivata tutta? Molti server lasciano aperta la connessione anche se chiediamo
+   di chiuderla: senza questo controllo si aspettavano 30 secondi a ogni file. */
+static int resp_he = -1, resp_cl, resp_chunk, resp_nobody;
+static int response_complete(void)
+{
+    if (resp_he < 0) {
+        int i, k, code = 0;
+        const char *q;
+        for (i = 0; i + 3 < page_len; i++)
+            if (page[i] == '\r' && page[i + 1] == '\n' && page[i + 2] == '\r' && page[i + 3] == '\n') break;
+        if (i + 3 >= page_len) return 0;
+        resp_he = i + 4;
+        resp_cl = -1;
+        resp_chunk = resp_nobody = 0;
+        for (q = page; q < page + resp_he && *q != ' '; q++) ;
+        for (k = 1; k <= 3 && q[k] >= '0' && q[k] <= '9'; k++) code = code * 10 + q[k] - '0';
+        if (code >= 100 && code < 200) { resp_he = -1; return 0; }    /* risposta provvisoria: arriva l'altra */
+        if (code == 204 || code == 304) resp_nobody = 1;
+        if (job == GET_XHR && cur_active && str_eq(cur.method, "HEAD")) resp_nobody = 1;
+        for (i = 0; i < resp_he; i++) {
+            if (i && page[i - 1] != '\n') continue;
+            if (starts(page + i, "content-length:")) {
+                int v = 0;
+                for (k = i + 15; page[k] == ' '; k++) ;
+                if (page[k] >= '0' && page[k] <= '9') { for (; page[k] >= '0' && page[k] <= '9'; k++) v = v * 10 + page[k] - '0'; resp_cl = v; }
+            } else if (starts(page + i, "transfer-encoding:")) {
+                for (k = i + 18; k < resp_he && page[k] != '\r'; k++) if (starts(page + k, "chunked")) resp_chunk = 1;
+            }
+        }
+        if (resp_chunk) resp_cl = -1;
+    }
+    if (resp_nobody) return 1;
+    if (resp_chunk) {
+        int n = page_len - resp_he;
+        return n >= 5 && memcmp(page + page_len - 5, "0\r\n\r\n", 5) == 0 && (n == 5 || page[page_len - 6] == '\n');
+    }
+    return resp_cl >= 0 && page_len - resp_he >= resp_cl;
+}
+
 /* La connessione e' finita: mostra la pagina oppure spiega perche' no. */
 static void closed(void)
 {
@@ -162,7 +204,7 @@ void web_receive(u32 from, const u8 *p, int len)
     }
     if (flags & 1) rcv_next++;
     if (size || (flags & 1)) segment(0x10, out_base + out_sent, 0, 0);
-    if ((flags & 1) || page_len == PAGE_MAX || (secure && (tls_state() & TLS_CLOSED))) {
+    if ((flags & 1) || page_len == PAGE_MAX || (secure && (tls_state() & TLS_CLOSED)) || (size && state == TRANSFER && response_complete())) {
         segment(0x11, out_base + out_sent, 0, 0);
         closed();
     }
@@ -174,6 +216,7 @@ static void connect_to(u32 ip)
     port = (u16)(40000 + (ticks % 20000));
     snd_seq = (u32)ticks * 64007u + 1;
     page_len = request_done = 0;
+    resp_he = -1;
     if (secure && !tls_start(host)) {
         fail(T("HTTPS non disponibile su questo processore", "HTTPS not available on this processor"));
         return;

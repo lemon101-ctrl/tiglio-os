@@ -13,6 +13,7 @@ extern const int dom_js_len;
 /* dal browser (web.c) */
 const char *web_page_url(void);
 void web_navigate(const char *url);
+void web_navigate_post(const char *url, const char *body);
 void web_cookie_get(const char *url, char *out, int max);
 void web_cookie_put(const char *url, const char *line);
 void tls_random(u8 *out, int n);
@@ -36,6 +37,7 @@ void js_console_write(const char *s, int n)
 {
     int i;
     if (n < 0) return;
+    debug_log(s, n);
     if (n > CONSOLE_MAX / 2) { s += n - CONSOLE_MAX / 2; n = CONSOLE_MAX / 2; }
     if (console_len + n >= CONSOLE_MAX) {                   /* si tiene la parte piu' recente */
         int cut = console_len + n - CONSOLE_MAX + 1024;
@@ -426,7 +428,11 @@ static JSValue f_navigate(JSContext *ctx, JSValueConst t, int argc, JSValueConst
     (void)t; (void)argc;
     arg_lat(ctx, a[0], url, sizeof(url));
     url_absolute(full, web_page_url(), url);
-    web_navigate(full);
+    if (argc > 1 && JS_IsString(a[1])) {                /* form.submit() con method="post" */
+        static char body[4096];
+        arg_lat(ctx, a[1], body, sizeof(body));
+        web_navigate_post(full, body);
+    } else web_navigate(full);
     return JS_UNDEFINED;
 }
 static JSValue f_url(JSContext *ctx, JSValueConst t, int argc, JSValueConst *a)
@@ -448,6 +454,25 @@ static JSValue f_log(JSContext *ctx, JSValueConst t, int argc, JSValueConst *a)
     (void)t; (void)argc;
     if (s) { js_console_write(s, (int)len); js_console_write("\n", 1); JS_FreeCString(ctx, s); }
     return JS_UNDEFINED;
+}
+static void report(JSContext *ctx);
+/* Script aggiunti dalla pagina (document.createElement('script')): si eseguono col loro nome,
+   cosi' gli errori dicono da che file vengono. */
+static JSValue f_eval(JSContext *ctx, JSValueConst t, int argc, JSValueConst *a)
+{
+    size_t len;
+    const char *code = JS_ToCStringLen(ctx, &len, a[0]), *name = argc > 1 ? JS_ToCString(ctx, a[1]) : 0;
+    JSValue r;
+    int ok;
+    (void)t;
+    if (!code) { if (name) JS_FreeCString(ctx, name); return JS_FALSE; }
+    r = JS_Eval(ctx, code, len, name ? name : "<script>", JS_EVAL_TYPE_GLOBAL);
+    ok = !JS_IsException(r);
+    if (!ok) report(ctx);
+    JS_FreeValue(ctx, r);
+    JS_FreeCString(ctx, code);
+    if (name) JS_FreeCString(ctx, name);
+    return JS_NewBool(ctx, ok);
 }
 static JSValue f_now(JSContext *ctx, JSValueConst t, int argc, JSValueConst *a)
 { (void)t; (void)argc; (void)a; return JS_NewFloat64(ctx, (double)ticks * 10.0); }
@@ -1242,8 +1267,8 @@ static const JSCFunctionListEntry dom_funcs[] = {
     JS_CFUNC_DEF("insert", 3, f_insert), JS_CFUNC_DEF("remove", 1, f_remove), JS_CFUNC_DEF("setHTML", 2, f_set_html),
     JS_CFUNC_DEF("style", 2, f_style), JS_CFUNC_DEF("display", 1, f_display), JS_CFUNC_DEF("rect", 1, f_rect),
     JS_CFUNC_DEF("fieldGet", 1, f_field_get), JS_CFUNC_DEF("fieldSet", 2, f_field_set), JS_CFUNC_DEF("checked", 2, f_checked),
-    JS_CFUNC_DEF("cookie", 1, f_cookie), JS_CFUNC_DEF("navigate", 1, f_navigate), JS_CFUNC_DEF("url", 0, f_url),
-    JS_CFUNC_DEF("title", 1, f_title), JS_CFUNC_DEF("log", 1, f_log), JS_CFUNC_DEF("now", 0, f_now),
+    JS_CFUNC_DEF("cookie", 1, f_cookie), JS_CFUNC_DEF("navigate", 2, f_navigate), JS_CFUNC_DEF("url", 0, f_url),
+    JS_CFUNC_DEF("title", 1, f_title), JS_CFUNC_DEF("evalScript", 2, f_eval), JS_CFUNC_DEF("log", 1, f_log), JS_CFUNC_DEF("now", 0, f_now),
     JS_CFUNC_DEF("timer", 1, f_timer), JS_CFUNC_DEF("viewport", 0, f_viewport),
     JS_CFUNC_DEF("request", 5, f_request), JS_CFUNC_DEF("encode", 1, f_encode), JS_CFUNC_DEF("decode", 1, f_decode),
     JS_CFUNC_DEF("random", 1, f_random),
@@ -1290,7 +1315,12 @@ static JSRuntime *new_runtime(void)
 {
     JSRuntime *rt = JS_NewRuntime();
     if (!rt) return 0;
-    JS_SetMemoryLimit(rt, JS_MEMORY);
+    {                                       /* i siti grandi (YouTube, Reddit) chiedono centinaia di MB */
+        u64 lim = mem_free_bytes() / 2;
+        if (lim > 384ULL * 1024 * 1024) lim = 384ULL * 1024 * 1024;
+        if (lim < JS_MEMORY) lim = JS_MEMORY;
+        JS_SetMemoryLimit(rt, (size_t)lim);
+    }
     JS_SetMaxStackSize(rt, JS_STACK - 64 * 1024);
     JS_SetInterruptHandler(rt, interrupt, 0);
     return rt;
@@ -1582,6 +1612,45 @@ void js_module_arrived(const char *url, const char *body, int n, int ok)
     }
 }
 
+/* moduli blob: (fatti dalla pagina con URL.createObjectURL) e data: non passano dalla rete */
+typedef struct { const char *url; char *out; int n; } BlobArg;
+static void do_blob(void *p)
+{
+    BlobArg *a = p;
+    JSContext *ctx = page_ctx;
+    JSValue f = JS_GetPropertyStr(ctx, tig, "blobText"), u = JS_NewString(ctx, a->url), r = JS_Call(ctx, f, tig, 1, &u);
+    if (JS_IsString(r)) {
+        size_t len;
+        const char *s = JS_ToCStringLen(ctx, &len, r);
+        if (s) {
+            a->out = kmalloc((u64)len + 1);
+            if (a->out) { memcpy(a->out, s, len); a->out[len] = 0; a->n = (int)len; }
+            JS_FreeCString(ctx, s);
+        }
+    } else if (JS_IsException(r)) report(ctx);
+    JS_FreeValue(ctx, r);
+    JS_FreeValue(ctx, u);
+    JS_FreeValue(ctx, f);
+}
+int js_module_local(const char *url)
+{
+    BlobArg a;
+    if (!page_rt) return 0;
+    if (!url_starts(url, "blob:") && !url_starts(url, "data:")) return 0;
+    a.url = url; a.out = 0; a.n = -1;
+    if (url_starts(url, "data:")) {
+        a.out = kmalloc(1 << 20);
+        if (a.out) a.n = data_url_decode(url, a.out, (1 << 20) - 1);
+    } else if (tig_set) {
+        dom_use(page_doc);
+        enter(page_rt, do_blob, &a);
+        dom_done(page_doc);
+    }
+    js_module_arrived(url, a.out, a.n < 0 ? 0 : a.n, a.out && a.n >= 0);
+    if (a.out) kfree(a.out);
+    return 1;
+}
+
 static void setup_page(void *p)
 {
     JSContext *ctx = page_ctx;
@@ -1783,7 +1852,10 @@ static void do_run(void *p)
     RunArg *a = p;
     JSContext *ctx = page_ctx;
     if (a->kind == 0) {
-        JSValue r = JS_Eval(ctx, a->code, a->len, a->name, JS_EVAL_TYPE_GLOBAL);
+        JSValue r, g = JS_GetGlobalObject(ctx);
+        JS_SetPropertyStr(ctx, g, "__tiglio_src", JS_NewString(ctx, a->name ? a->name : ""));   /* document.currentScript */
+        JS_FreeValue(ctx, g);
+        r = JS_Eval(ctx, a->code, a->len, a->name, JS_EVAL_TYPE_GLOBAL);
         if (JS_IsException(r)) report(ctx);
         JS_FreeValue(ctx, r);
     } else if (a->kind == 1 && !a->code) {

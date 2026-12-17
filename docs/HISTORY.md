@@ -8,6 +8,24 @@ Tiglio OS was written from scratch, starting on December 14, 2026. These are rea
 
 ![0.1 and 0.14](history/prima-dopo.jpg)
 
+## 0.16
+
+![The Wikipedia portal: the logo and the languages around it, placed with position: absolute.](history/0.16-wikipedia.jpg)
+
+*The Wikipedia portal: the logo and the languages around it, placed with `position: absolute`.*
+
+![A Wikipedia article with its side box and photo.](history/0.16-article.jpg)
+
+*A Wikipedia article with its side box and photo.*
+
+![Hacker News.](history/0.16-news.jpg)
+
+*Hacker News.*
+
+![la Repubblica: the page appears while its stylesheets and scripts are still arriving.](history/0.16-repubblica.jpg)
+
+*la Repubblica: the page appears while its stylesheets and scripts are still arriving.*
+
 ## 0.14
 
 ![Cinematic boot: the leaf lights up and the bar follows the real boot steps.](history/0.14-boot.jpg)

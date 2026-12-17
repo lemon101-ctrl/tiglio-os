@@ -49,7 +49,7 @@ int  ui_cp_width(u32 c, int font);
 int  ui_width_n(const char *s, int n, int font);
 extern const u32 *const icon_art[3];
 extern const u8 *const glyph_art, *const cursor_art[4];
-#define TIGLIO_VERSION "0.15"
+#define TIGLIO_VERSION "0.16"
 enum { F_SMALL, F_BODY, F_BOLD, F_TITLE, F_HERO, F_MONO, F_ITALIC, F_SERIF, F_SERIF_BIG };
 enum { G_CLOSE, G_BACK, G_FORWARD, G_RELOAD, G_LOCK, G_PLUS, G_SEARCH, G_TRASH, G_FOLDER, G_FILE, G_PLAY, G_UP,
        G_PENCIL, G_BRUSH, G_ERASER, G_LINE, G_RECT, G_ELLIPSE, G_FILL, G_BOOK, G_SAVE, G_MINUS, G_SQUARE, G_STOP,
@@ -257,7 +257,10 @@ int disk_write(u32 lba, const void *in);
 int disk_write_fast(u32 lba, const void *in);
 int disk_flush(void);
 /* --- aggiornamenti automatici (update.c; il caricamento lo fa boot.c) --- */
-#define TIGLIO_VERSION_NUM 15                  /* 0.15 */
+#ifndef TIGLIO_SERIAL_LOG
+#define TIGLIO_SERIAL_LOG 0              /* 1: console delle pagine anche sulla seriale COM1 (prove) */
+#endif
+#define TIGLIO_VERSION_NUM 16                  /* 0.16 */
 #define UPD_LBA   16384u                       /* intestazione; l'immagine dal settore dopo */
 #define UPD_MAX_SECS 65535u                    /* 32 MB */
 typedef struct {
@@ -423,6 +426,7 @@ void app_clipboard(const char *text, int len);
 const char *clipboard_text(void);
 int  js_eval_terminal(const char *src, char *out, int max);
 int  js_eval_page(const char *src, char *out, int max);
+void debug_log(const char *s, int n);
 const char *js_console_text(void);
 void js_console_clear(void);
 int  app_music_read(const char *name, u8 *out, int max);

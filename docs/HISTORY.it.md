@@ -8,6 +8,24 @@ Tiglio OS è scritto da zero, dal 14 dicembre 2026. Queste sono foto vere di ogn
 
 ![0.1 e 0.14](history/prima-dopo.jpg)
 
+## 0.16
+
+![Il portale di Wikipedia: il logo e le lingue intorno, messi con position: absolute.](history/0.16-wikipedia.jpg)
+
+*Il portale di Wikipedia: il logo e le lingue intorno, messi con `position: absolute`.*
+
+![Una voce di Wikipedia con il riquadro laterale e la foto.](history/0.16-article.jpg)
+
+*Una voce di Wikipedia con il riquadro laterale e la foto.*
+
+![Hacker News.](history/0.16-news.jpg)
+
+*Hacker News.*
+
+![la Repubblica: la pagina compare mentre arrivano ancora fogli di stile e script.](history/0.16-repubblica.jpg)
+
+*la Repubblica: la pagina compare mentre arrivano ancora fogli di stile e script.*
+
 ## 0.14
 
 ![Avvio cinematico: la foglia si accende e la barra segue i passi veri dell'avvio.](history/0.14-boot.jpg)

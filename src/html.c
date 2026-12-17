@@ -31,6 +31,11 @@ void url_absolute(char *to, const char *base, const char *href)
 {
     int i, host_end, cut;
     if (starts(href, "http://") || starts(href, "https://")) { str_copy(to, href, URL_MAX); return; }
+    {                                           /* data:, blob:, mailto:...: hanno gia' il loro schema */
+        int k = 0;
+        while ((href[k] >= 'a' && href[k] <= 'z') || (href[k] >= 'A' && href[k] <= 'Z') || (k && ((href[k] >= '0' && href[k] <= '9') || href[k] == '+' || href[k] == '-' || href[k] == '.'))) k++;
+        if (k > 1 && href[k] == ':') { str_copy(to, href, URL_MAX); return; }
+    }
     if (href[0] == '/' && href[1] == '/') {
         str_copy(to, starts(base, "https:") ? "https:" : "http:", URL_MAX);
         append(to, href, URL_MAX);
@@ -167,6 +172,45 @@ static int has_flag(const char *tag, const char *end, const char *name)
 /* <script>: in ordine, quelli esterni con l'indirizzo, quelli nella pagina con posizione e lunghezza del codice.
    JavaScript classico, moduli (type=module) e mappe degli import; i dati (JSON, modelli) restano fuori,
    e anche gli script nomodule, che servono solo ai browser senza moduli. */
+static int hexd(char c);
+static int b64v(char c)
+{
+    return c >= 'A' && c <= 'Z' ? c - 'A' : c >= 'a' && c <= 'z' ? c - 'a' + 26 : c >= '0' && c <= '9' ? c - '0' + 52 :
+           c == '+' || c == '-' ? 62 : c == '/' || c == '_' ? 63 : -1;
+}
+
+/* data:[tipo][;base64],dati -> i byte veri in out. */
+int data_url_decode(const char *url, char *out, int max)
+{
+    const char *p = url + 5, *comma;
+    int b64 = 0, n = 0;
+    if (!starts(url, "data:")) return -1;
+    for (comma = p; *comma && *comma != ','; comma++) ;
+    if (!*comma) return -1;
+    for (; p < comma; p++) if (*p == ';' && starts(p + 1, "base64")) b64 = 1;
+    p = comma + 1;
+    if (!b64) {
+        while (*p && n < max) {
+            if (*p == '%' && hexd(p[1]) >= 0 && hexd(p[2]) >= 0) { out[n++] = (char)(hexd(p[1]) * 16 + hexd(p[2])); p += 3; }
+            else out[n++] = *p++;
+        }
+        return n;
+    }
+    {
+        u32 acc = 0;
+        int bits = 0;
+        for (; *p && n < max; p++) {
+            int v = b64v(*p);
+            if (*p == '%' && p[1] == '3' && (p[2] == 'D' || p[2] == 'd')) break;
+            if (v < 0) continue;
+            acc = (acc << 6) | (u32)v;
+            bits += 6;
+            if (bits >= 8) { bits -= 8; out[n++] = (char)((acc >> bits) & 255); }
+        }
+    }
+    return n;
+}
+
 int html_scripts(const char *html, const char *base, HtmlScript *out, int max)
 {
     const char *p = html;
@@ -193,8 +237,20 @@ int html_scripts(const char *html, const char *base, HtmlScript *out, int max)
                 s->src[0] = 0;
                 s->at = (int)(code - html);
                 s->len = (int)(q - code);
-                if (kind != 2 && attribute(p + 1, end, "src", src, URL_MAX) && src[0]) { url_absolute(s->src, base, src); s->len = 0; }
-                if (s->src[0] || s->len > 0) n++;
+                s->data = 0;
+                if (kind != 2 && attribute(p + 1, end, "src", src, URL_MAX) && src[0]) {
+                    if (starts(src, "data:")) {             /* il codice e' nell'indirizzo stesso */
+                        static char raw[512 * 1024];
+                        int dl;
+                        attribute(p + 1, end, "src", raw, sizeof(raw));
+                        s->data = kmalloc(sizeof(raw));
+                        dl = s->data ? data_url_decode(raw, s->data, sizeof(raw) - 1) : -1;
+                        if (dl < 0) { kfree(s->data); s->data = 0; }
+                        else s->data[dl] = 0;
+                        s->len = 0;
+                    } else { url_absolute(s->src, base, src); s->len = 0; }
+                }
+                if (s->src[0] || s->len > 0 || s->data) n++;
             }
             p = *q ? q : q - 1;
         }
@@ -310,6 +366,13 @@ static int pool_str(const char *s, int n)
     return at;
 }
 
+static int has_sub(const char *s, const char *sub)        /* sub minuscolo, s in qualsiasi maiuscolo */
+{
+    int n = str_len(sub);
+    for (; *s; s++) if (starts(s, sub)) return 1;
+    (void)n;
+    return 0;
+}
 static int new_node(int parent, int kind)
 {
     int n;
@@ -770,8 +833,36 @@ static void parse_html(const char *html, const char *base)
             }
             if (ieq(name, nl, "script") || ieq(name, nl, "style") || ieq(name, nl, "svg") || ieq(name, nl, "iframe")) {
                 const char *q;
-                if (selfc) continue;
+                int el = 0;
+                /* script, style e iframe restano nel DOM (nascosti), come nei browser: molti caricatori cercano
+                   document.getElementsByTagName('script')[0]; i dati JSON nei <script> si leggono dal testo */
+                if (!ieq(name, nl, "svg") && sp < DEPTH) {
+                    int before = sp;
+                    open_element(tag, end, base, 0);
+                    if (sp > before) {
+                        el = stk[sp - 1];
+                        N[el].st.display = D_NONE;
+                        N[el].pad |= 1;
+                    }
+                }
+                if (selfc) { if (el && sp > 2) sp--; continue; }
                 for (q = p; *q && !(q[0] == '<' && q[1] == '/' && starts(q + 2, name)); q++) ;
+                if (el && ieq(name, nl, "script")) {
+                    char type[48];
+                    int len = (int)(q - p);
+                    type[0] = 0;
+                    attribute(tag, end, "type", type, sizeof(type));
+                    if (len > 0 && len < 256 * 1024 && plen + len + 2 < POOL_MAX - 64 * 1024 &&
+                        (has_sub(type, "json") || has_sub(type, "template") || has_sub(type, "text/html") || has_sub(type, "text/x-") || len < 4096)) {
+                        int at = plen, t;
+                        memcpy(P + at, p, len);
+                        P[at + len] = 0;
+                        plen += len + 1;
+                        t = new_node(el, K_TEXT);
+                        if (t) { N[t].text = at; N[t].tlen = len; }
+                    }
+                }
+                if (el && sp > 2) sp--;
                 p = q;
                 while (*p && *p != '>') p++;
                 if (*p) p++;
@@ -885,7 +976,11 @@ void doc_build(Doc *d, const char *html, const char *base, int width)
         while (starts(q, "<!--")) { while (*q && !starts(q, "-->")) q++; if (*q) q += 3; while (*q == ' ' || *q == '\n' || *q == '\r') q++; }
         quirks = !(q[0] == '<' && q[1] == '!' && (q[2] == 'D' || q[2] == 'd'));
     }
-    inline_styles(html);
+    {
+        extern int css_inline_added;
+        if (!css_inline_added) inline_styles(html);
+        css_inline_added = 1;
+    }
     css_media_eval();
     build_dom(html, base);
     if (css_late) recascade();

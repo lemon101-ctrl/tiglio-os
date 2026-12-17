@@ -239,3 +239,22 @@ void interrupts_init(void)
     __outbyte(0xA1, 0xEF);                          /* IRQ12 */
     _enable();
 }
+
+/* Porta seriale COM1: un diario per chi sviluppa (errori delle pagine, richieste del browser).
+   Senza porta seriale i byte si perdono e basta. */
+static int serial_ready;
+int debug_serial = TIGLIO_SERIAL_LOG;    /* 1: copia la console delle pagine sulla seriale (per provare il browser) */
+void debug_log(const char *s, int n)
+{
+    int i, k;
+    if (!debug_serial) return;
+    if (!serial_ready) {
+        __outbyte(0x3F9, 0); __outbyte(0x3FB, 0x80); __outbyte(0x3F8, 1); __outbyte(0x3F9, 0);
+        __outbyte(0x3FB, 3); __outbyte(0x3FA, 0xC7); __outbyte(0x3FC, 3);
+        serial_ready = 1;
+    }
+    for (i = 0; i < n && s[i]; i++) {
+        for (k = 0; k < 100000 && !(__inbyte(0x3FD) & 0x20); k++) ;
+        __outbyte(0x3F8, (u8)s[i]);
+    }
+}

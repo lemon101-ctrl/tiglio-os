@@ -4,6 +4,39 @@
 
 Ogni versione, dalla prima. Le più nuove sono in alto.
 
+## 0.16 — 17 dicembre 2026
+
+**Tiglio Web: un browser molto più completo.** Non è ancora Chrome: le grandi app web come Reddit, Twitch e YouTube non finiscono di partire. Però molti più siti ora si aprono e si vedono bene.
+
+**Trovare e scaricare i siti**
+- Un risolutore di nomi nuovo: tiene ogni risposta per il tempo che il sito permette, prova il server della rete e poi 1.1.1.1 e 8.8.8.8, ritenta ogni 0,7 secondi e ricorda i nomi che non esistono.
+- Le pagine arrivano compresse (gzip o deflate), con da 3 a 5 volte meno byte da scaricare.
+- Una finestra TCP più grande: fino a 256 KB possono essere in viaggio insieme.
+- Lo scaricamento finisce appena la risposta è arrivata tutta. Prima il browser aspettava 30 secondi di silenzio dopo molti file.
+- Se la rete interrompe una pagina, si vede comunque la parte arrivata.
+- Le pagine possono pesare fino a 12 MB (prima 768 KB). Gli script possono usare fino a 384 MB di memoria e la macchina virtuale ora ha 1 GB.
+
+**Impaginazione**
+- `position: absolute` e `relative` con `top`, `right`, `bottom`, `left` e `inset`. Prima gli elementi posizionati venivano semplicemente nascosti.
+- Sfondi e velature grandi restano dietro al testo.
+- I testi pensati solo per i lettori di schermo restano nascosti.
+- Ora valgono le regole come `:not(:focus)`.
+- Sui siti lenti la pagina compare mentre arrivano gli ultimi fogli di stile.
+
+**JavaScript e DOM**
+- Ora girano gli script aggiunti dalla pagina stessa: classici e moduli, anche con indirizzi `blob:` e `data:`.
+- Custom elements e Shadow DOM.
+- Un motore dei selettori completo: `:has`, `:is`, `:where`, `:not` con liste, i selettori `nth-` e tutti gli operatori sugli attributi.
+- `Intl` per numeri, date, plurali, tempi relativi, elenchi e ordinamento.
+- `history.pushState` e `replaceState`.
+- Moduli inviati con POST, `requestSubmit` e `form.elements`.
+- `TreeWalker` e `NodeFilter`.
+- `IntersectionObserver` con le misure.
+- `<script>`, `<style>` e `<iframe>` fanno parte del DOM della pagina, come negli altri browser.
+- Nuovi anche: `Window`, `CDATASection`, `document.createEvent` con i vecchi metodi `init…Event`, una cinquantina di classi `HTML…Element` e `performance.timing`.
+
+**Provato in questa versione:** Wikipedia, DuckDuckGo, Hacker News, GitHub, Amazon, la Repubblica ed example.com funzionano. Google mostra la sua pagina del consenso. Reddit supera il suo controllo JavaScript, ma la pagina resta vuota. Twitch e YouTube non finiscono di partire.
+
 ## 0.15 — 16 dicembre 2026
 
 Correzioni agli aggiornamenti automatici, trovate provando un aggiornamento vero da GitHub.

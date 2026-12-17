@@ -4,6 +4,39 @@
 
 Every version since the first one, newest first.
 
+## 0.16 — December 17, 2026
+
+**Tiglio Web: a much more complete browser.** It is still far from Chrome: big web apps such as Reddit, Twitch and YouTube don't finish starting. But many more sites now open and look right.
+
+**Finding and downloading sites**
+- New name resolver: it keeps each answer for as long as the site allows, tries the network's own server and then 1.1.1.1 and 8.8.8.8, retries every 0.7 seconds and remembers names that don't exist.
+- Pages arrive compressed (gzip or deflate), so there are 3 to 5 times fewer bytes to download.
+- A larger TCP window: up to 256 KB can be on the way at once.
+- A download ends as soon as the whole answer has arrived. Before, the browser waited for 30 seconds of silence after many files.
+- If the network cuts a page short, the part that arrived is still shown.
+- Pages can be up to 12 MB (before: 768 KB). Scripts can use up to 384 MB of memory, and the virtual machine now gets 1 GB.
+
+**Page layout**
+- `position: absolute` and `relative` with `top`, `right`, `bottom`, `left` and `inset`. Before, positioned elements were simply hidden.
+- Large backgrounds and overlays stay behind the text.
+- Text meant only for screen readers stays hidden.
+- Rules such as `:not(:focus)` now apply.
+- On slow sites the page appears while the last stylesheets are still arriving.
+
+**JavaScript and DOM**
+- Scripts added by the page itself now run: classic scripts and modules, including `blob:` and `data:` addresses.
+- Custom elements and Shadow DOM.
+- A complete selector engine: `:has`, `:is`, `:where`, `:not` with lists, the `nth-` selectors and every attribute operator.
+- `Intl` for numbers, dates, plurals, relative times, lists and sorting.
+- `history.pushState` and `replaceState`.
+- Forms sent with POST, `requestSubmit` and `form.elements`.
+- `TreeWalker` and `NodeFilter`.
+- `IntersectionObserver` with sizes.
+- `<script>`, `<style>` and `<iframe>` are part of the page's DOM, as in other browsers.
+- Also new: `Window`, `CDATASection`, `document.createEvent` with the old `init…Event` methods, about 50 `HTML…Element` classes and `performance.timing`.
+
+**Tested in this version:** Wikipedia, DuckDuckGo, Hacker News, GitHub, Amazon, la Repubblica and example.com work. Google shows its consent page. Reddit passes its JavaScript check but its page stays empty. Twitch and YouTube don't finish starting.
+
 ## 0.15 — December 16, 2026
 
 Fixes for the automatic updates, found by testing a real update from GitHub.

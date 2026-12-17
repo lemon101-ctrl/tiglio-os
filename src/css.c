@@ -13,7 +13,7 @@
 typedef struct { u32 tag, id, cls[3]; u8 ncls, comb, pc, not_pc; signed char na, nb; u32 not_tag, not_cls, not_id; u16 attr[2], not_attr; } Comp;
 
 /* [nome], [nome=valore], ~= |= ^= $= *= */
-#define MAX_ASEL 6000
+#define MAX_ASEL 20000
 typedef struct { u32 name; u8 op, icase, vlen; char val[45]; } ASel;
 static ASel asels[MAX_ASEL + 1];
 static int asel_count;
@@ -235,6 +235,13 @@ static int parse_calc(const char *s, int n, int fs, Len *out)
     return 1;
 }
 
+static int parse_len(const char *s, int n, int fs, Len *out)
+;
+static void set_inset(Style *s, int i, const char *v, int vl, int fs)
+{
+    Len l;
+    if (parse_len(v, vl, fs, &l) && l.k != 3) s->inset[i] = l;     /* auto: k 0, lato libero */
+}
 static int parse_len(const char *s, int n, int fs, Len *out)
 {
     const char *p = s, *e = s + n;
@@ -868,9 +875,36 @@ static void declare(Style *s, const char *nm, int nl, const char *v, int vl, int
     } else if (IS("mask-image") || IS("-webkit-mask-image") || IS("mask") || IS("-webkit-mask")) {
         if (!ieq(v, vl, "none")) s->maskd = 1;
     } else if (IS("position")) {                                 /* valori sconosciuti: si ignorano, come in Chrome */
-        if (ieq(v, vl, "absolute") || ieq(v, vl, "fixed")) s->gone = 1;
-        else if (ieq(v, vl, "static") || ieq(v, vl, "relative") || ieq(v, vl, "sticky") || ieq(v, vl, "-webkit-sticky")) s->gone = 0;
-    } else if (IS("text-indent")) {                              /* text-indent: -9999px: testo spostato fuori, resta il logo */
+        if (ieq(v, vl, "absolute")) { s->pos = 2; s->gone = 0; }      /* messo dal layout rispetto al contenitore posizionato */
+        else if (ieq(v, vl, "fixed")) { s->pos = 3; s->gone = 1; }    /* barre e banner sopra la pagina: senza strati restano fuori */
+        else if (ieq(v, vl, "static")) { s->pos = 0; s->gone = 0; }
+        else if (ieq(v, vl, "relative")) { s->pos = 1; s->gone = 0; }
+        else if (ieq(v, vl, "sticky") || ieq(v, vl, "-webkit-sticky")) { s->pos = 4; s->gone = 0; }
+    } else if (IS("top") || IS("inset-block-start")) set_inset(s, 0, v, vl, fs);
+    else if (IS("right") || IS("inset-inline-end")) set_inset(s, 1, v, vl, fs);
+    else if (IS("bottom") || IS("inset-block-end")) set_inset(s, 2, v, vl, fs);
+    else if (IS("left") || IS("inset-inline-start")) set_inset(s, 3, v, vl, fs);
+    else if (IS("inset") || IS("inset-block") || IS("inset-inline")) {
+        const char *p = v, *e = v + vl, *w[4];
+        int wl[4], k = 0, i;
+        while (p < e && k < 4) {
+            while (p < e && *p == ' ') p++;
+            if (p >= e) break;
+            w[k] = p;
+            while (p < e && *p != ' ') p++;
+            wl[k] = (int)(p - w[k]);
+            k++;
+        }
+        if (IS("inset-block")) { if (k) { set_inset(s, 0, w[0], wl[0], fs); set_inset(s, 2, w[k > 1], wl[k > 1], fs); } }
+        else if (IS("inset-inline")) { if (k) { set_inset(s, 3, w[0], wl[0], fs); set_inset(s, 1, w[k > 1], wl[k > 1], fs); } }
+        else if (k) {
+            static const int pick[4][4] = {{0, 0, 0, 0}, {0, 1, 0, 1}, {0, 1, 2, 1}, {0, 1, 2, 3}};
+            for (i = 0; i < 4; i++) set_inset(s, i, w[pick[k - 1][i]], wl[pick[k - 1][i]], fs);
+        }
+    } else if (IS("clip")) s->clipz = (u8)(vl > 5 && ieq(v, 5, "rect("));
+    else if (IS("clip-path")) s->clipz = (u8)(vl >= 10 && (ieq(v, 10, "inset(50%)") || ieq(v, 10, "inset(100%")));
+    else if (IS("z-index")) { s->zneg = (u8)(vl > 1 && v[0] == '-'); }
+    else if (IS("text-indent")) {                              /* text-indent: -9999px: testo spostato fuori, resta il logo */
         if (parse_len(v, vl, fs, &l)) s->tihide = (u8)(l.k == 1 && l.v < -500);
     } else if (IS("visibility")) {
         if (ieq(v, vl, "hidden") || ieq(v, vl, "collapse")) s->vis = 1;
@@ -1135,6 +1169,8 @@ static int parse_not(const char *s, const char *e, Comp *c)
         else if (ieq(s + 1, len, "last-child")) { c->not_pc = 2; css_late = 1; }
         else if (ieq(s + 1, len, "only-child")) { c->not_pc = 3; css_late = 1; }
         else if (ieq(s + 1, len, "empty")) { c->not_pc = 8; css_late = 1; }
+        else if (ieq(s + 1, len, "focus") || ieq(s + 1, len, "hover") || ieq(s + 1, len, "active") || ieq(s + 1, len, "focus-visible") ||
+                 ieq(s + 1, len, "focus-within") || ieq(s + 1, len, "target") || ieq(s + 1, len, "visited") || ieq(s + 1, len, "disabled")) ;     /* qui nulla ha il fuoco o il mouse sopra: :not(...) e' sempre vero */
         else return 0;
         return 1;
     }
@@ -1862,9 +1898,11 @@ static const char ua_css[] =
     "select{border:1px solid #767676;padding:2px 4px;background:#fff;width:130px;height:22px;border-radius:3px;color:#000}"
     "img{max-width:100%}";
 
+int css_inline_added;                   /* gli <style> della pagina sono gia' dentro (anteprima mentre arrivano i fogli) */
 void css_reset(void)
 {
     css_late = 0;
+    css_inline_added = 0;
     rindexed = -1;
     ccount = 0;
     asel_count = 0;

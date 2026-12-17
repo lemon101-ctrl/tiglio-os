@@ -4,7 +4,7 @@
    SPDX-License-Identifier: MIT */
 #include "tiglio.h"
 
-#define RX_COUNT 32
+#define RX_COUNT 256
 #define TX_COUNT 8
 #define BUF_SIZE 2048
 
@@ -296,53 +296,85 @@ static void dns_receive(const u8 *p, int len)
     job.stage = 0;
 }
 
-/* --- nomi per i WebSocket: piu' domande insieme, con una piccola cache --- */
-#define RES_SLOTS 8
-static struct { char name[96]; u32 ip; int state; u16 seq; u64 start, retry, used; } res[RES_SLOTS];   /* state: 0 libero, 1 attesa, 2 trovato, -1 no */
+/* --- nomi: piu' domande insieme, con una cache che rispetta la durata dei dati ---
+   Si chiede al server DNS dato dalla rete; se non risponde o sbaglia si prova
+   1.1.1.1 e poi 8.8.8.8. Si aspetta fino a 12 secondi prima di arrendersi. */
+#define RES_SLOTS 48
+static struct { char name[128]; u32 ip; int state, tries; u16 seq; u64 start, retry, used, expires; } res[RES_SLOTS];   /* state: 0 libero, 1 attesa, 2 trovato, -1 no */
 static u16 res_seq = 0x5100;
+static const u32 res_public[2] = {0x01010101, 0x08080808};
+
+static u32 res_server(int tries)
+{
+    int k = tries % 3;
+    if (k == 0 && dns_server) return dns_server;
+    return res_public[k == 2 ? 1 : 0];
+}
+
+static int is_dns_server(u32 ip) { return ip == dns_server || ip == res_public[0] || ip == res_public[1]; }
 
 static void res_send(int i)
 {
-    u8 q[128];
+    u8 q[300];
     const char *name = res[i].name;
     int n = 12, label;
     memset(q, 0, sizeof(q));
     put16(q, res[i].seq);
     put16(q + 2, 0x0100);
     put16(q + 4, 1);
-    while (*name && n < 110) {
+    while (*name && n < 270) {
         label = n++;
-        while (*name && *name != '.' && n < 110) q[n++] = (u8)*name++;
+        while (*name && *name != '.' && n < 270 && n - label <= 63) q[n++] = (u8)*name++;
         q[label] = (u8)(n - label - 1);
         if (*name == '.') name++;
     }
     q[n++] = 0;
     put16(q + n, 1); put16(q + n + 2, 1);
-    send_udp(dns_server, 50001, 53, q, n + 4);
+    send_udp(res_server(res[i].tries), 50001, 53, q, n + 4);
+    res[i].tries++;
 }
 
 static void res_receive(const u8 *p, int len)
 {
-    int i = 12, q, a, k;
+    int i = 12, q, a, k, rcode;
+    u32 ttl = 0xFFFFFFFF;
     if (len < 12 || !(p[2] & 0x80)) return;
     for (k = 0; k < RES_SLOTS; k++) if (res[k].state == 1 && res[k].seq == get16(p)) break;
     if (k == RES_SLOTS) return;
+    rcode = p[3] & 15;
     q = get16(p + 4);
     a = get16(p + 6);
     while (q--) {
         i = skip_name(p, len, i);
-        if (i < 0 || (i += 4) > len) { res[k].state = -1; return; }
+        if (i < 0 || (i += 4) > len) { a = 0; break; }
     }
-    while (a--) {
+    while (a-- > 0) {
         int size;
+        u32 t;
         i = skip_name(p, len, i);
         if (i < 0 || i + 10 > len) break;
         size = get16(p + i + 8);
         if (i + 10 + size > len) break;
-        if (get16(p + i) == 1 && size == 4) { res[k].ip = get32(p + i + 10); res[k].state = 2; return; }
+        t = get32(p + i + 4);
+        if (t < ttl) ttl = t;                   /* anche i CNAME della catena contano */
+        if (get16(p + i) == 1 && size == 4) {
+            if (ttl < 30) ttl = 30;
+            if (ttl > 3600) ttl = 3600;
+            res[k].ip = get32(p + i + 10);
+            res[k].state = 2;
+            res[k].expires = ticks + (u64)ttl * 100;
+            return;
+        }
         i += 10 + size;
     }
+    if (rcode == 3) {                           /* il nome non esiste davvero */
+        res[k].state = -1;
+        res[k].expires = ticks + 6000;
+        return;
+    }
+    if (res[k].tries < 9) { res[k].retry = ticks + 5; return; }   /* risposta vuota o errore del server: se ne prova un altro */
     res[k].state = -1;
+    res[k].expires = ticks + 1500;
 }
 
 int net_resolve(const char *name, u32 *ip)
@@ -351,21 +383,23 @@ int net_resolve(const char *name, u32 *ip)
     if (net_parse_ip(name, ip)) return 1;
     for (i = 0; i < RES_SLOTS; i++)
         if (res[i].state && str_eq(res[i].name, name)) {
+            if (res[i].state != 1 && ticks >= res[i].expires) { res[i].state = 0; break; }   /* scaduto: si richiede */
             res[i].used = ticks;
             if (res[i].state == 2) { *ip = res[i].ip; return 1; }
             return res[i].state == 1 ? 0 : -1;
         }
     if (!regs || dhcp_state != 2) return 0;
     for (i = 0; i < RES_SLOTS; i++) {
-        if (res[i].state != 1 && res[i].used < res[old].used) old = i;
         if (!res[i].state) { old = i; break; }
+        if (res[i].state != 1 && (res[old].state == 1 || res[i].used < res[old].used)) old = i;
     }
     if (res[old].state == 1) return 0;                          /* tutte occupate: si riprova dopo */
     str_copy(res[old].name, name, sizeof(res[old].name));
     res[old].state = 1;
+    res[old].tries = 0;
     res[old].seq = ++res_seq;
     res[old].start = res[old].used = ticks;
-    res[old].retry = ticks + 100;
+    res[old].retry = ticks + 70;
     res_send(old);
     return 0;
 }
@@ -375,8 +409,8 @@ static void res_poll(void)
     int i;
     for (i = 0; i < RES_SLOTS; i++) {
         if (res[i].state != 1) continue;
-        if (ticks - res[i].start > 500) res[i].state = -1;
-        else if (ticks >= res[i].retry) { res[i].retry = ticks + 100; res_send(i); }
+        if (ticks - res[i].start > 1200) { res[i].state = -1; res[i].expires = ticks + 1000; }
+        else if (ticks >= res[i].retry) { res[i].retry = ticks + 70; res_send(i); }
     }
 }
 
@@ -425,7 +459,7 @@ static void ip_receive(const u8 *p, int len)
         if (size < 8 || size > len) return;
         if (get16(p + 2) == 68) dhcp_receive(p + 8, size - 8);
         else if (get16(p + 2) == 50000 && from == dns_server) dns_receive(p + 8, size - 8);
-        else if (get16(p + 2) == 50001 && from == dns_server) res_receive(p + 8, size - 8);
+        else if (get16(p + 2) == 50001 && is_dns_server(from)) res_receive(p + 8, size - 8);
     }
 }
 
@@ -477,23 +511,14 @@ void net_ping(const char *target)
 
 void net_send_tcp(u32 dst, const u8 *segment, int len) { send_ip(dst, 6, segment, len); }
 
-void net_dns_start(const char *name)
-{
-    job.seq++;
-    job.web = 1;
-    dns_done = 0;
-    str_copy(job.name, name, sizeof(job.name));
-    job.stage = 1;
-    job.sent = 0;
-    job.start = job.retry = ticks;
-}
+static char web_name[128];
+
+void net_dns_start(const char *name) { str_copy(web_name, name, sizeof(web_name)); }
 
 int net_dns_result(u32 *ip)
 {
-    int r = dns_done;
-    if (r > 0) *ip = dns_ip;
-    dns_done = 0;
-    return r;
+    if (!web_name[0]) return -1;
+    return net_resolve(web_name, ip);
 }
 
 /* --- avvio e ciclo --- */
